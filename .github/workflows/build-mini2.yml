@@ -24,6 +24,12 @@ jobs:
             make curl ca-certificates \
             python3 pkg-config
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Check uv
+        run: uv --versio
+
       - name: Build ARM client
         run: make build
 
