@@ -1,0 +1,43 @@
+name: Build Station Mini 2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            make curl ca-certificates \
+            python3 pkg-config
+
+      - name: Build ARM client
+        run: make build
+
+      - name: Verify binary
+        run: |
+          cd build
+          file yandex-station-chatgpt-voice
+          sha256sum yandex-station-chatgpt-voice \
+            > yandex-station-chatgpt-voice.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: station-mini2-voice
+          path: |
+            build/yandex-station-chatgpt-voice
+            build/yandex-station-chatgpt-voice.sha256
