@@ -28,7 +28,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.0
 
       - name: Check uv
-        run: uv --versio
+        run: uv --version
 
       - name: Build ARM client
         run: make build
