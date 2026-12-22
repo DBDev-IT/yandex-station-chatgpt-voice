@@ -65,7 +65,34 @@ type playbackBlock struct {
 	pcm   [samplesPerFrame * 2]int16
 }
 
+// Track signal levels only. No audio or protocol contents are retained.
+type signalMeter struct {
+	peak   atomic.Uint64
+	active atomic.Uint64
+}
+
+func (m *signalMeter) observe(samples []int16) {
+	var peak int
+	var power int64
+	for _, v := range samples {
+		x := int(v)
+		peak = max(peak, x, -x)
+		power += int64(x) * int64(x)
+	}
+	if len(samples) > 0 && power >= int64(len(samples))*128*128 {
+		m.active.Add(1)
+	}
+	for old := m.peak.Load(); uint64(peak) > old; old = m.peak.Load() {
+		if m.peak.CompareAndSwap(old, uint64(peak)) {
+			break
+		}
+	}
+}
+
 type mediaCounters struct {
+	micLevel       signalMeter
+	remoteLevel    signalMeter
+	outputLevel    signalMeter
 	micEncoded     atomic.Uint64
 	micWrites      atomic.Uint64
 	remoteRTP      atomic.Uint64
@@ -219,6 +246,14 @@ func (a *audio) callback(output, _ []byte, frames uint32) {
 		return
 	}
 	if copied != 0 {
+		var peak int
+		for j := 0; j+1 < len(output); j += 2 {
+			x := int(int16(binary.LittleEndian.Uint16(output[j:])))
+			peak = max(peak, x, -x)
+		}
+		if uint64(peak) > a.media.outputLevel.peak.Load() {
+			a.media.outputLevel.peak.Store(uint64(peak))
+		}
 		a.media.playbackFrames.Add(uint64(copied))
 	}
 }
@@ -258,6 +293,7 @@ func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, 
 		}
 		expected = frame.sequence + 1
 		haveFrame = true
+		a.media.micLevel.observe(frame.pcm[:])
 		n, encodeErr := encoder.Encode(frame.pcm[:], packet[:])
 		if encodeErr != nil {
 			return fmt.Errorf("%w: Opus capture encoding failed", errStationAudio)
@@ -446,6 +482,7 @@ func (a *audio) receive(ctx context.Context, track *webrtc.TrackRemote) (result 
 			if decodeErr != nil {
 				return errors.New("invalid remote Opus packet")
 			}
+			a.media.remoteLevel.observe(pcm[:n*2])
 			a.media.remoteDecoded.Add(1)
 			nextTimestamp = sample.PacketTimestamp + uint32(n)
 			havePacket = true

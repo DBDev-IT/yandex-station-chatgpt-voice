@@ -133,7 +133,11 @@ func decodeEvent(data []byte) (event, error) {
 			return event{ended: true}, nil
 		}
 		if exceeded || p.Rate.Exceeded || p.Rate.Reached || (remaining != nil && *remaining <= 0) {
-			return event{err: errors.New("ChatGPT ended this call because of its usage limit")}, nil
+			return event{err: fmt.Errorf(
+				"Voice usage limit [usage_update]: message=%t exceeded=%t reached=%t audio_s_nonpositive=%t remaining_nonpositive=%t",
+				exceeded, p.Rate.Exceeded, p.Rate.Reached, p.Audio != nil && *p.Audio <= 0,
+				p.Limits.Audio.Remaining != nil && *p.Limits.Audio.Remaining <= 0,
+			)}, nil
 		}
 	case "tool_update":
 		var p struct {
@@ -170,7 +174,7 @@ func decodeEvent(data []byte) (event, error) {
 			p.Detail = unknownValue
 		}
 		if p.Reason == "cap_reached" {
-			return event{err: errors.New("ChatGPT ended this call because of its usage limit")}, nil
+			return event{err: errors.New("Voice usage limit [goodbye:cap_reached]")}, nil
 		}
 		if (p.Reason == "normal" || p.Reason == "client_request") && p.Detail == unknownValue {
 			return event{ended: true}, nil

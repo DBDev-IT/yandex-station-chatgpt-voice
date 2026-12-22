@@ -571,6 +571,9 @@ func logMediaProgress(p *peer, capture *stationCapture, started time.Time, phase
 	encoded := a.media.micEncoded.Load()
 	enqueued, queued := capture.microphoneProgress()
 	decoded := a.media.remoteDecoded.Load()
+	p.report.Printf("Audio levels: mic_peak=%d mic_active=%d remote_peak=%d remote_active=%d output_peak=%d",
+		a.media.micLevel.peak.Load(), a.media.micLevel.active.Load(),
+		a.media.remoteLevel.peak.Load(), a.media.remoteLevel.active.Load(), a.media.outputLevel.peak.Load())
 	p.report.Printf(
 		"Voice media %s: elapsed=%s mic_enqueued=%d mic_encoded=%d mic_writes=%d mic_queue=%d "+
 			"mic_rtcp_reads=%d control_messages=%d remote_rtp=%d remote_decoded=%d playback_pcm_frames=%d playback_drops=%d",
