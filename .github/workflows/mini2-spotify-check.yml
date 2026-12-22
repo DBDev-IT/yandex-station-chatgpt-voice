@@ -1,0 +1,61 @@
+name: Mini 2 Spotify check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      TARGET: aarch64-unknown-linux-musl
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - name: Fetch librespot release
+        uses: actions/checkout@v6
+        with:
+          repository: librespot-org/librespot
+          ref: v0.8.0
+          persist-credentials: false
+      - name: Build standalone receiver
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == d36f9f1* ]]
+          sudo apt-get update
+          sudo apt-get install -y musl-tools build-essential protobuf-compiler cmake pkg-config binutils
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          export RUSTUP_TOOLCHAIN=stable
+          python3 - <<'PY' > /tmp/mini2-features
+          import tomllib
+          f = tomllib.load(open("Cargo.toml", "rb"))["features"]
+          tls = next(t for t in ("rustls-tls-webpki-roots","rustls-tls","rustls-tls-native-roots") if t in f)
+          assert "with-libmdns" in f
+          print(",".join([tls,"with-libmdns"]+[s for s in ("pipe-backend","subprocess-backend") if s in f]))
+          PY
+          cat /tmp/mini2-features
+          cargo build --locked --release --target "$TARGET" --bin librespot --no-default-features --features "$(cat /tmp/mini2-features)"
+          mkdir -p out
+          cp "target/$TARGET/release/librespot" out/
+          git rev-parse HEAD > out/revision.txt
+          cd out
+          file librespot
+          readelf -h librespot | grep AArch64
+          if readelf -lW librespot | grep INTERP || readelf -dW librespot | grep NEEDED; then exit 1; fi
+          ./librespot --version
+          ./librespot --help > help.txt
+          timeout 8 ./librespot --backend '?' > backends.txt 2>&1 || true
+          cat backends.txt
+          grep -iw pipe backends.txt
+          sha256sum librespot > librespot.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini2-spotify-check
+          path: out/
+          if-no-files-found: error
