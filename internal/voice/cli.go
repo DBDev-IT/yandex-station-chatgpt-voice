@@ -16,13 +16,14 @@ Usage:
   yandex-station-chatgpt-voice supervise --log=FILE [run options]
   yandex-station-chatgpt-voice auth import --session-json FILE
   yandex-station-chatgpt-voice auth status
+  yandex-station-chatgpt-voice check-alisa
   yandex-station-chatgpt-voice help
 
 Sign in with make login on the computer. It passes only ChatGPT session
 cookies to auth import, which renews them on the Station and saves the session.
 Before each call the client renews the session once when its token expires
-within 24 hours or has no readable expiry. The Station starts GPT on Яндекс
-only while native Alice explicitly reports IDLE. Алиса stays native.
+within 24 hours or has no readable expiry. The Station starts GPT on Алиса
+only while native Alice explicitly reports IDLE. Set the native wake word to Яндекс.
 auth status prints the saved token's unverified expiry in UTC, without the token.
 `
 
@@ -32,6 +33,17 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return runStation(ctx, credentialPath(), sessionSettings{}, out)
 	}
 	switch args[0] {
+	case "check-alisa":
+		d, err := newNativeSpotter()
+		if err != nil {
+			return err
+		}
+		_, feedErr := d.feed(make([]int16, captureSamples))
+		if err := errors.Join(feedErr, d.close()); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, "Alisa model probe OK")
+		return err
 	case "supervise":
 		return superviseCommand(ctx, args[1:], out)
 	case "help", "-h", "--help":

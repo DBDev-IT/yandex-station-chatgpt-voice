@@ -136,6 +136,21 @@ fail:
   }
 }
 
+static int is_alisa(const char *phrase) {
+  if (!phrase)
+    return 0;
+  if (strcmp(phrase, "alice") == 0 || strcmp(phrase, "alisa") == 0)
+    return 1;
+  // These five Cyrillic letters each occupy two UTF-8 bytes.
+  const char *lower = "алиса", *upper = "АЛИСА";
+  if (strlen(phrase) != 10)
+    return 0;
+  for (size_t i = 0; i < 10; i += 2)
+    if (memcmp(phrase + i, lower + i, 2) && memcmp(phrase + i, upper + i, 2))
+      return 0;
+  return 1;
+}
+
 int station_spotter_feed(station_spotter *s, const int16_t *pcm, size_t bytes, char *error,
                          size_t size) {
   if (size)
@@ -162,7 +177,7 @@ int station_spotter_feed(station_spotter *s, const int16_t *pcm, size_t bytes, c
       const char *phrase = s->phrase(s->detector, &err);
       if (vendor_error(s, &err, error, size, "native spotter phrase read failed"))
         return -1;
-      if (phrase_id == 1 && phrase && strcmp(phrase, "яндекс") == 0)
+      if (phrase_id >= 0 && is_alisa(phrase))
         confirmed = 1;
     }
   }

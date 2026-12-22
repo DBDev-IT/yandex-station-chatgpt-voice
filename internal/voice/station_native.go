@@ -16,7 +16,25 @@ import (
 	"unsafe"
 )
 
-const stockSpotterModel = "/system/vendor/quasar/spotter_models/activation/yandex"
+const activationRoot = "/system/vendor/quasar/spotter_models/activation"
+
+func alisaModel(root string) (string, error) {
+	for _, name := range []string{"alisa", "alice", "алиса", "Alice", "Alisa"} {
+		path := filepath.Join(root, name)
+		valid := true
+		for _, file := range []string{"flags.txt", "acoustic_model.nnet", "words.txt"} {
+			info, err := os.Stat(filepath.Join(path, file))
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return path, nil
+		}
+	}
+	return "", errors.New("no compatible Alisa activation model")
+}
 
 type nativeSpotter struct {
 	native    *C.station_spotter
@@ -27,26 +45,36 @@ type nativeSpotter struct {
 func modelOverlay(stock string) (directory string, result error) {
 	flags, err := os.ReadFile(filepath.Join(stock, "flags.txt"))
 	if err != nil {
-		return "", errors.New("cannot read stock Yandex model flags")
+		return "", errors.New("cannot read stock Alisa model flags")
 	}
 	text := string(flags)
 	for _, flag := range []string{"freq-filter-enabled", "use-tts-blocker"} {
 		old := flag + " true"
-		if !strings.Contains(text, old) {
-			return "", errors.New("unexpected stock Yandex model flags")
+		if !strings.Contains(text, old) && !strings.Contains(text, flag+" false") {
+			return "", errors.New("unexpected stock Alisa model flags")
 		}
 		text = strings.ReplaceAll(text, old, flag+" false")
 	}
-	directory, err = os.MkdirTemp("", "chatgpt-yandex-*")
+	directory, err = os.MkdirTemp("", "chatgpt-alisa-*")
 	if err != nil {
-		return "", errors.New("cannot create private Yandex model overlay")
+		return "", errors.New("cannot create private Alisa model overlay")
 	}
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, removeModelOverlay(directory))
 		}
 	}()
-	for _, file := range []string{"acoustic_model.nnet", "words.txt"} {
+	for _, file := range []string{"acoustic_model.nnet", "words.txt", "lda.mat", "tts-timings-info"} {
+		if file == "lda.mat" || file == "tts-timings-info" {
+			info, statErr := os.Stat(filepath.Join(stock, file))
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			if statErr != nil || (file == "lda.mat" && !info.Mode().IsRegular()) ||
+				(file == "tts-timings-info" && !info.IsDir()) {
+				return directory, fmt.Errorf("invalid Alisa model resource %s", file)
+			}
+		}
 		if symlinkErr := os.Symlink(filepath.Join(stock, file), filepath.Join(directory, file)); symlinkErr != nil {
 			return directory, symlinkErr
 		}
@@ -58,7 +86,11 @@ func modelOverlay(stock string) (directory string, result error) {
 }
 
 func newNativeSpotter() (*nativeSpotter, error) {
-	dir, err := modelOverlay(stockSpotterModel)
+	stock, err := alisaModel(activationRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errStationAudio, err)
+	}
+	dir, err := modelOverlay(stock)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errStationAudio, err)
 	}
