@@ -420,7 +420,9 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 	reader.Go(func() { _ = capture.read(conn) })
 	defer func() { e.revoke(context.Canceled); reader.Wait() }()
 	wakeName := "Yandex"
-	if detector.mode == "only" {
+	if detector.mode == "learn" {
+		wakeName = "Calibration (calls disabled)"
+	} else if detector.mode == "only" {
 		wakeName = "IIshka"
 	} else if detector.mode == "both" {
 		wakeName = "Yandex/IIshka"
