@@ -396,7 +396,7 @@ func finishStationAttempt(
 
 //nolint:gocognit // Wake admission and detector/capture teardown must stay ordered against Alice revocation.
 func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, settings sessionSettings) (result error) {
-	detector, err := newNativeSpotter()
+	detector, err := openIIDetector(e.report)
 	if err != nil {
 		return err
 	}
@@ -419,7 +419,13 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 	var reader sync.WaitGroup
 	reader.Go(func() { _ = capture.read(conn) })
 	defer func() { e.revoke(context.Canceled); reader.Wait() }()
-	e.report.Print("Yandex wake detection armed.")
+	wakeName := "Yandex"
+	if detector.mode == "only" {
+		wakeName = "IIshka"
+	} else if detector.mode == "test" {
+		e.report.Print("IIshka test active. Only Yandex starts a call.")
+	}
+	e.report.Printf("%s wake detection armed.", wakeName)
 	for {
 		select {
 		case <-e.ctx.Done():
@@ -446,7 +452,7 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 			if attemptErr != nil {
 				return attemptErr
 			}
-			e.report.Print("Yandex wake confirmed; connecting voice.")
+			e.report.Printf("%s wake confirmed; connecting voice.", wakeName)
 			finishLights := startMiniLights(e, gate)
 			defer func() { finishLights(result) }()
 			return runCall(e, sessionFile, capture, settings)
