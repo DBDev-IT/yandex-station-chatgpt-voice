@@ -274,9 +274,9 @@ func TestLateControlSummary(t *testing.T) {
 func TestMini9Activity(t *testing.T) {
 	var a conversationActivity
 	start := time.Now()
-	a.sample(start, 2, 20)
+	a.sample(start, 2, 2)
 	if a.recent(start) {
-		t.Fatal("noise or remote-only audio started an exchange")
+		t.Fatal("isolated noise started an exchange")
 	}
 	a.sample(start, 4, 0)
 	if !a.recent(start.Add(29 * time.Second)) {
@@ -305,5 +305,24 @@ func TestMini9UsageFlags(t *testing.T) {
 		if err != nil || ev.zeroOnly != tc.soft || (!ev.ended && ev.err == nil) {
 			t.Fatalf("unexpected usage classification: %s", raw)
 		}
+	}
+}
+
+func TestQuietMicDuringReply(t *testing.T) {
+	var a conversationActivity
+	start := time.Now()
+	// 120 quarter-second windows, 864 active remote frames and zero local.
+	for i := 1; i <= 120; i++ {
+		var n uint64
+		if i > 24 {
+			n = 9
+		}
+		a.sample(start.Add(time.Duration(i)*250*time.Millisecond), 0, n)
+	}
+	if !a.recent(start.Add(30*time.Second)) || !a.recent(start.Add(59*time.Second)) {
+		t.Fatal("remote reply did not count independently")
+	}
+	if a.recent(start.Add(60 * time.Second)) {
+		t.Fatal("silence did not expire after reply")
 	}
 }

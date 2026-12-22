@@ -47,8 +47,8 @@ func (a *conversationActivity) recent(now time.Time) bool {
 }
 
 func (a *conversationActivity) sample(now time.Time, mic, remote uint64) {
-	// Require multiple energetic frames. A reply can extend an existing exchange.
-	if mic >= 3 || (remote >= 3 && a.recent(now)) {
+	// Either direction can establish activity, even when the question was quiet.
+	if mic >= 3 || remote >= 3 {
 		a.last.Store(&now)
 	}
 }
@@ -281,7 +281,7 @@ func (p *peer) handleNumberedMessage(data []byte, seq uint64) {
 		p.fail(err)
 	case ev.zeroOnly && p.activity.recent(time.Now()):
 		if p.activity.monitor.CompareAndSwap(false, true) && p.report != nil {
-			p.report.Print("Voice zero-only update: active conversation, watching for 30s of silence.")
+			p.report.Print("Voice zero-only update: recent audio on either side, watching for 30s of silence.")
 		}
 	case ev.err != nil:
 		p.fail(ev.err)
