@@ -71,8 +71,12 @@ type wireEvent struct {
 	Payload jsontext.Value `json:"payload"`
 }
 
-//nolint:cyclop,funlen,gocognit,gocyclo // Terminal-event precedence and bounded nested-envelope decoding share one wire contract.
 func decodeEvent(data []byte) (event, error) {
+	return decodeEventWithUsage(data, nil)
+}
+
+//nolint:cyclop,funlen,gocognit,gocyclo // Terminal-event precedence and bounded nested-envelope decoding share one wire contract.
+func decodeEventWithUsage(data []byte, observe func(string)) (event, error) {
 	if len(data) > maxMessageBytes {
 		return event{}, errors.New("voice event exceeds 256 KiB")
 	}
@@ -129,6 +133,13 @@ func decodeEvent(data []byte) (event, error) {
 		}
 		exceeded := len(p.Rate.Exceed) > 0 && string(p.Rate.Exceed) != "null" && string(p.Rate.Exceed) != "false" &&
 			string(p.Rate.Exceed) != `""`
+		if observe != nil {
+			observe(fmt.Sprintf(
+				"audio_s=%s remaining_seconds=%s message=%t exceeded=%t reached=%t hang_up=%t",
+				limitSecondsText(p.Audio), limitSecondsText(p.Limits.Audio.Remaining),
+				exceeded, p.Rate.Exceeded, p.Rate.Reached, p.Instructions.HangUp,
+			))
+		}
 		if p.Instructions.HangUp {
 			return event{ended: true}, nil
 		}

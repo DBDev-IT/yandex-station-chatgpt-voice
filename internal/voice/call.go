@@ -245,7 +245,11 @@ func (p *peer) handleMessage(data []byte) {
 	if p.ctx.Err() != nil && context.Cause(p.ctx) != errProtocolHangup {
 		return
 	}
-	ev, err := decodeEvent(data)
+	ev, err := decodeEventWithUsage(data, func(summary string) {
+		if p.report != nil {
+			p.report.Printf("Voice usage_update: control=%d %s", p.controlMessages.Load(), summary)
+		}
+	})
 	switch {
 	case err != nil:
 		p.fail(err)

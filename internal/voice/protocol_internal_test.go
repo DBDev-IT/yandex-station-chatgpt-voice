@@ -239,3 +239,22 @@ func TestRunSettingsPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageTrace(t *testing.T) {
+	var lines []string
+	trace := func(line string) { lines = append(lines, line) }
+	for i, raw := range []string{
+		`{"type":"usage_update","audio_s":5,"limits":{"audio":{"remaining_seconds":0}}}`,
+		`{"type":"usage_update","limits":{"audio":{"remaining_seconds":0}},"extra":"private-marker"}`,
+	} {
+		ev, err := decodeEventWithUsage(testEnvelope(t, raw), trace)
+		if err != nil || ev.ended || (ev.err != nil) != (i == 1) {
+			t.Fatal("unexpected usage decision")
+		}
+	}
+	if len(lines) != 2 || !strings.Contains(lines[0], "audio_s=5 remaining_seconds=0") ||
+		!strings.Contains(lines[1], "audio_s=absent remaining_seconds=0") ||
+		strings.Contains(strings.Join(lines, ""), "private-marker") {
+		t.Fatal("unexpected usage trace")
+	}
+}
