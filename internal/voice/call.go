@@ -423,6 +423,35 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 	if !e.allowed() {
 		return context.Cause(e.ctx)
 	}
+	early := earlyCueEnabled()
+	var stopBuffer func() bool
+	if early {
+		// Bound the RAM backlog, including the tail of the local chime.
+		timer := time.AfterFunc(10*time.Second, func() { e.revoke(errSetupTimeout) })
+		stopBuffer = timer.Stop
+		defer timer.Stop()
+		// Start at cue completion or after the attack of a long chime.
+		// Join the callback before returning, even on cancellation.
+		stream := make(chan error, 1)
+		begin := func() { stream <- capture.beginStreaming(e.ctx) }
+		tail := time.AfterFunc(500*time.Millisecond, begin)
+		started, cueErr := playCue(e.ctx, readyCueFrequency)
+		e.readyPlayerStarted = started
+		if tail.Stop() {
+			if cueErr != nil {
+				return cueErr
+			}
+			begin()
+		}
+		streamErr := <-stream
+		if cueErr != nil {
+			return cueErr
+		}
+		if streamErr != nil {
+			return streamErr
+		}
+		e.report.Print("Early cue complete. Buffering speech in RAM.")
+	}
 	client := callClient()
 	defer client.CloseIdleConnections()
 	renewCtx, stopRenew := context.WithTimeoutCause(e.ctx, renewTimeout, errRenewTimeout)
@@ -539,18 +568,26 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 	if cause := context.Cause(setupCtx); cause != nil {
 		return complete(cause)
 	}
-	setupStage = "ready-cue"
-	e.readyPlayerStarted, err = playCue(setupCtx, readyCueFrequency)
-	if err != nil {
-		return complete(err)
+	if !early {
+		setupStage = "ready-cue"
+		e.readyPlayerStarted, err = playCue(setupCtx, readyCueFrequency)
+		if err != nil {
+			return complete(err)
+		}
 	}
 	finishSetup()
 	if cause := context.Cause(setupCtx); cause != context.Canceled {
 		return complete(cause)
 	}
-	if err = capture.beginStreaming(ctx); err != nil {
+	if early {
+		if !stopBuffer() {
+			return complete(errSetupTimeout)
+		}
+		e.output.paceBuffered = true
+	} else if err = capture.beginStreaming(ctx); err != nil {
 		return complete(err)
 	}
+	e.output.lightReady.Store(true)
 	mediaReadyAt = time.Now()
 	e.report.Printf("Voice media ready. Setup took %s.", mediaReadyAt.Sub(setupStarted).Round(time.Millisecond))
 	workers.Go(func() {

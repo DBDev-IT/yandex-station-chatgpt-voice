@@ -37,7 +37,7 @@ const pcmSampleBytes = 2
 const captureBitrate = 24000
 const maxOpusSamples = 5760
 const playbackDrainTimeout = 2 * time.Second
-const cueTimeout = 2 * time.Second
+const cueTimeout = 3 * time.Second
 const cueVolume = 0.3
 
 var errCueTimeout = errors.New("voice cue playback timed out")
@@ -103,6 +103,8 @@ type mediaCounters struct {
 }
 
 type audio struct {
+	lightPeak     atomic.Uint64
+	lightReady    atomic.Bool
 	epoch         *stationEpoch
 	mu            sync.Mutex
 	native        *malgo.Device
@@ -111,6 +113,7 @@ type audio struct {
 	playbackDrops atomic.Uint64
 	media         mediaCounters
 	queueMu       sync.Mutex
+	paceBuffered  bool
 	finishing     atomic.Bool
 	drained       chan struct{}
 	ackDrain      func()
@@ -253,6 +256,7 @@ func (a *audio) callback(output, _ []byte, frames uint32) {
 			x := int(int16(binary.LittleEndian.Uint16(output[j:])))
 			peak = max(peak, x, -x)
 		}
+		a.lightPeak.Store(uint64(peak))
 		if uint64(peak) > a.media.outputLevel.peak.Load() {
 			a.media.outputLevel.peak.Store(uint64(peak))
 		}
@@ -292,6 +296,11 @@ func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, 
 	}
 	var packet [4000]byte
 	var expected uint64
+	var pace *time.Ticker
+	if a.paceBuffered && len(input) > 1 {
+		pace = time.NewTicker(15 * time.Millisecond)
+		defer pace.Stop()
+	}
 	haveFrame := false
 	for {
 		var frame captureFrame
@@ -303,6 +312,18 @@ func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, 
 				return nil
 			}
 			frame = next
+		}
+		if pace != nil {
+			if len(input) == 0 {
+				pace.Stop()
+				pace = nil
+			} else {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-pace.C:
+				}
+			}
 		}
 		if frame.epoch != a.epoch.number || !a.epoch.allowed() || ctx.Err() != nil {
 			return nil
@@ -395,11 +416,7 @@ func playCue(parent context.Context, frequency cueFrequency) (bool, error) {
 	if ctx.Err() != nil {
 		return false, context.Cause(ctx)
 	}
-	pcm := cuePCM(frequency)
-	data := make([]byte, len(pcm)*pcmSampleBytes)
-	for i, sample := range pcm {
-		binary.LittleEndian.PutUint16(data[i*2:], uint16(sample))
-	}
+	data := stationCueData(frequency)
 	cmd := exec.CommandContext(
 		ctx,
 		"/usr/bin/aplay",

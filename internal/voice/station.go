@@ -358,6 +358,9 @@ func finishStationAttempt(
 	switch {
 	case err == nil:
 		frequency = endCueFrequency
+	case callFailed && epoch.readyPlayerStarted && !errors.Is(err, errAlicePriority) &&
+		!errors.Is(err, context.Canceled) && customCueExists(endCueFrequency):
+		frequency = endCueFrequency
 	case callFailed && !epoch.readyPlayerStarted && !errors.Is(err, errAlicePriority):
 		frequency = failureCueFrequency
 	}
@@ -444,6 +447,8 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 				return attemptErr
 			}
 			e.report.Print("Yandex wake confirmed; connecting voice.")
+			finishLights := startMiniLights(e, gate)
+			defer func() { finishLights(result) }()
 			return runCall(e, sessionFile, capture, settings)
 		}
 	}
