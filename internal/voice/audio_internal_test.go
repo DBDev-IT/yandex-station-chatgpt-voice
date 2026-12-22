@@ -850,3 +850,16 @@ func TestRemoteAudioLatePaddingBeforeBufferedSpeech(t *testing.T) {
 	}
 	t.Log("decoded all 4 media packets with exact PCM after reordered padding and timestamp discontinuity")
 }
+
+func TestSpeakerGainRange(t *testing.T) {
+	last := -32768
+	for v := -32768; v <= 32767; v++ {
+		block := [1]int16{int16(v)}
+		boostSpeakerPCM(block[:])
+		got := int(block[0])
+		if got < last || got < -32767 || got > 32767 || (v >= -12288 && v <= 12288 && got != 2*v) {
+			t.Fatalf("unexpected speaker gain at %d: %d", v, got)
+		}
+		last = got
+	}
+}

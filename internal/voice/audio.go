@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -334,6 +335,22 @@ func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, 
 	}
 }
 
+// Gain acts on decoded remote audio only. Keep headroom for loud peaks.
+func boostSpeakerPCM(samples []int16) {
+	for i, v := range samples {
+		x := int(v) * 2
+		magnitude := max(x, -x)
+		if magnitude > 24576 {
+			d := magnitude - 24576
+			x = 24576 + (d*8191)/(8191+d)
+			if v < 0 {
+				x = -x
+			}
+		}
+		samples[i] = int16(x)
+	}
+}
+
 func (a *audio) queueDecoded(pcm []int16) {
 	a.queueMu.Lock()
 	defer a.queueMu.Unlock()
@@ -463,6 +480,15 @@ func (a *audio) receive(ctx context.Context, track *webrtc.TrackRemote) (result 
 		return errors.New("cannot initialize Opus decoder")
 	}
 	pcm := make([]int16, maxOpusSamples*stereoChannels)
+	// Sample the switch once per remote track, outside the playback callback.
+	info, switchErr := os.Lstat("/data/yandex-station-chatgpt-voice/speaker-x2")
+	boost := switchErr == nil && info.Mode().IsRegular()
+	play := func(samples []int16) {
+		if boost {
+			boostSpeakerPCM(samples)
+		}
+		a.queueDecoded(samples)
+	}
 	var lastReleased uint16
 	haveReleased := false
 	var nextTimestamp uint32
@@ -489,7 +515,7 @@ func (a *audio) receive(ctx context.Context, track *webrtc.TrackRemote) (result 
 							//nolint:staticcheck // Station and Opus are proper names in established user-visible diagnostics.
 							return errors.New("Opus loss concealment failed")
 						}
-						a.queueDecoded(pcm[:samplesPerFrame*2])
+						play(pcm[:samplesPerFrame*2])
 					}
 				} else if gap != 0 {
 					decoder, err = opus.NewDecoder(playbackSampleRate, stereoChannels)
@@ -506,7 +532,7 @@ func (a *audio) receive(ctx context.Context, track *webrtc.TrackRemote) (result 
 			a.media.remoteDecoded.Add(1)
 			nextTimestamp = sample.PacketTimestamp + uint32(n)
 			havePacket = true
-			a.queueDecoded(pcm[:n*2])
+			play(pcm[:n*2])
 		}
 		return nil
 	}
