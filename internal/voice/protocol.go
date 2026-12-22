@@ -75,8 +75,22 @@ func decodeEvent(data []byte) (event, error) {
 	return decodeEventWithUsage(data, nil)
 }
 
-//nolint:cyclop,funlen,gocognit,gocyclo // Terminal-event precedence and bounded nested-envelope decoding share one wire contract.
 func decodeEventWithUsage(data []byte, observe func(string)) (event, error) {
+	return decodeControl(data, observe, nil)
+}
+
+// Inspect already delivered events only. Never change call state or log raw fields.
+func lateControlSummary(data []byte) string {
+	summary := "event=other"
+	_, err := decodeControl(data, nil, func(s string) { summary = s })
+	if err != nil {
+		return "event=invalid"
+	}
+	return summary
+}
+
+//nolint:cyclop,funlen,gocognit,gocyclo // Terminal-event precedence and bounded nested-envelope decoding share one wire contract.
+func decodeControl(data []byte, observe, late func(string)) (event, error) {
 	if len(data) > maxMessageBytes {
 		return event{}, errors.New("voice event exceeds 256 KiB")
 	}
@@ -105,6 +119,12 @@ func decodeEventWithUsage(data []byte, observe func(string)) (event, error) {
 	payload := wire.Payload
 	if len(payload) == 0 {
 		payload = data
+	}
+	if late != nil {
+		switch wire.Type {
+		case "usage_update", "goodbye", "error", "session.error", "tool_update":
+			late("event=" + wire.Type)
+		}
 	}
 	switch wire.Type {
 	case "usage_update":
@@ -183,6 +203,9 @@ func decodeEventWithUsage(data []byte, observe func(string)) (event, error) {
 			"unsupported_country":
 		default:
 			p.Detail = unknownValue
+		}
+		if late != nil {
+			late(fmt.Sprintf("event=goodbye reason=%s detail=%s", p.Reason, p.Detail))
 		}
 		if p.Reason == "cap_reached" {
 			return event{err: errors.New("Voice usage limit [goodbye:cap_reached]")}, nil

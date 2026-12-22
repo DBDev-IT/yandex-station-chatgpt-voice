@@ -139,12 +139,12 @@ func newPeer(
 	}
 	p.dc.OnOpen(sync.OnceFunc(func() { close(p.ready) }))
 	p.dc.OnMessage(func(message webrtc.DataChannelMessage) {
-		p.controlMessages.Add(1)
+		seq := p.controlMessages.Add(1)
 		if !message.IsString {
 			p.fail(errors.New("unexpected binary voice control message"))
 			return
 		}
-		p.handleMessage(message.Data)
+		p.handleNumberedMessage(message.Data, seq)
 	})
 	p.dc.OnClose(func() { p.cancel(errRemoteClosed) })
 	p.dc.OnError(p.channelError)
@@ -241,13 +241,20 @@ func (p *peer) outcome(result error) error {
 }
 
 func (p *peer) handleMessage(data []byte) {
+	p.handleNumberedMessage(data, p.controlMessages.Load())
+}
+
+func (p *peer) handleNumberedMessage(data []byte, seq uint64) {
 	//nolint:errorlint // Only the exact sentinel is benign; wrapped or joined failures must remain failures.
 	if p.ctx.Err() != nil && context.Cause(p.ctx) != errProtocolHangup {
+		if p.report != nil {
+			p.report.Printf("Voice late control=%d %s", seq, lateControlSummary(data))
+		}
 		return
 	}
 	ev, err := decodeEventWithUsage(data, func(summary string) {
 		if p.report != nil {
-			p.report.Printf("Voice usage_update: control=%d %s", p.controlMessages.Load(), summary)
+			p.report.Printf("Voice usage_update: control=%d %s", seq, summary)
 		}
 	})
 	switch {

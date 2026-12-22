@@ -258,3 +258,15 @@ func TestUsageTrace(t *testing.T) {
 		t.Fatal("unexpected usage trace")
 	}
 }
+
+func TestLateControlSummary(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"type":"goodbye","reason":"cap_reached","detail":"private-marker"}`: "event=goodbye reason=cap_reached detail=unknown",
+		`{"type":"private-marker"}`: "event=other",
+		`{"type":"session.error","message":"private-marker"}`: "event=session.error",
+	} {
+		if got := lateControlSummary(testEnvelope(t, raw)); got != want {
+			t.Fatal("unexpected late event summary")
+		}
+	}
+}
