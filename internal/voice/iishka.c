@@ -90,10 +90,10 @@ float ii_feed(void *ptr,const int16_t *pcm) {
       row[j]=v;
       left=t->last[j]=d;
     }
-    float score=row[t->len]/t->len + 0.20f*fminf(t->last[t->len-1],t->last[t->len-2]);
+    float score=row[t->len]/t->len + 0.15f*fminf(t->last[t->len-1],t->last[t->len-2]);
     for(int k=0;k<3;k++) if(score<best[k]){
       float tmp=score; score=best[k]; best[k]=tmp;
     }
   }
-  return (best[0]+best[1]+best[2])/3;
+  return (2*best[0]+best[1]+best[2])/4;
 }

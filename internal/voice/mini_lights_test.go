@@ -42,6 +42,11 @@ func TestMiniFrames(t *testing.T) {
 	}
 	wait := miniPattern(0, true, 0)
 	speech := miniPattern(0, true, 1)
+	for i := 0; i < 6; i++ {
+		if speech.ring[i] != 136 || speech.ring[i+6] != 170 || wait.ring[i] >= wait.ring[i+6] {
+			t.Fatal("unexpected mint color")
+		}
+	}
 	if wait.clock[6] == 0 || wait.clock[3] != 0 || speech.clock[7] == 0 || speech.clock[10] == 0 {
 		t.Fatal("unexpected segments")
 	}

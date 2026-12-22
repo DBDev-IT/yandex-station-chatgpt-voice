@@ -422,6 +422,8 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 	wakeName := "Yandex"
 	if detector.mode == "only" {
 		wakeName = "IIshka"
+	} else if detector.mode == "both" {
+		wakeName = "Yandex/IIshka"
 	} else if detector.mode == "test" {
 		e.report.Print("IIshka test active. Only Yandex starts a call.")
 	}

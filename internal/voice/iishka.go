@@ -13,6 +13,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -24,7 +25,10 @@ type iiDetector struct {
 	custom unsafe.Pointer
 	report *log.Logger
 	mode   string
-	hits   int
+	limit  float64
+	prior  float64
+	best   float64
+	frames int
 	cool   int
 }
 
@@ -32,13 +36,23 @@ func openIIDetector(report *log.Logger) (*iiDetector, error) {
 	d := &iiDetector{report: report}
 	raw, _ := os.ReadFile(iiRoot + "iishka.mode")
 	mode := strings.TrimSpace(string(raw))
-	if mode == "test" || mode == "only" {
+	if mode == "test" || mode == "only" || mode == "both" {
 		model, err := os.ReadFile(iiRoot + "iishka.bin")
 		if err == nil && len(model) == 7694 {
 			d.custom = C.ii_open((*C.uint8_t)(unsafe.Pointer(&model[0])), C.size_t(len(model)))
 		}
 		if d.custom != nil {
 			d.mode = mode
+			d.limit, d.prior, d.best = 0.300, 10, 10
+			if mode == "test" {
+				d.limit = 0.325
+			}
+			if b, err := os.ReadFile(iiRoot + "iishka.threshold"); err == nil {
+				if n, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && n >= 0.20 && n <= 0.36 {
+					d.limit = n
+				}
+			}
+			report.Printf("IIshka mode=%s threshold=%.3f", mode, d.limit)
 		} else {
 			report.Print("IIshka: invalid templates, using Yandex.")
 		}
@@ -71,20 +85,25 @@ func (d *iiDetector) feed(pcm []int16) (bool, error) {
 	}
 	if d.custom != nil {
 		score := float64(C.ii_feed(d.custom, (*C.int16_t)(unsafe.Pointer(&pcm[0]))))
-		switch {
-		case d.cool > 0:
-			d.cool--
-		case score < 0.272:
-			d.hits++
-			if d.hits >= 2 {
-				d.hits, d.cool = 0, 65
-				if d.mode == "only" {
-					return true, nil
-				}
-				d.report.Printf("IIshka test match: distance=%.3f", score)
+		pair := max(d.prior, score)
+		d.prior = score
+		if d.mode == "test" && d.frames < 3000 {
+			d.frames++
+			d.best = min(d.best, pair)
+			if d.frames%100 == 0 {
+				d.report.Printf("IIshka probe best2=%.3f", d.best)
+				d.best = 10
 			}
-		default:
-			d.hits = 0
+		}
+		if d.cool > 0 {
+			d.cool--
+		} else if pair < d.limit {
+			d.cool = 40
+			if d.mode != "test" {
+				d.report.Printf("IIshka wake match: distance=%.3f", pair)
+				return true, nil
+			}
+			d.report.Printf("IIshka test match: distance=%.3f", pair)
 		}
 	}
 	if d.stock != nil {

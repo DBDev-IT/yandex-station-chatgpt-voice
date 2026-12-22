@@ -120,6 +120,10 @@ func miniPattern(t float64, ready bool, level float64) miniFrame {
 		}
 		f.ring[i] = int(light)
 		f.ring[i+6] = int(light * (0.39 + 0.32*level))
+		if ready {
+			f.ring[i] = int(light * 0.80)
+			f.ring[i+6] = int(light)
+		}
 	}
 	for d := 0; d < 4; d++ {
 		base := d * 7
@@ -162,7 +166,9 @@ func startMiniLights(e *stationEpoch, gate *stationGate) func(error) {
 }
 
 func runMiniLights(e *stationEpoch, gate *stationGate, ringOn, clockOn bool, end <-chan error) {
-	var ring, clock []miniLamp
+	var ring, clock, symbols []miniLamp
+	hideSymbols := !miniEnabled("voice-keep-symbols")
+	defer func() { miniRestore(symbols) }()
 	defer func() {
 		miniRestore(ring)
 		miniRestore(clock)
@@ -196,6 +202,10 @@ func runMiniLights(e *stationEpoch, gate *stationGate, ringOn, clockOn bool, end
 				return
 			}
 			ending, failed = time.Now(), err != nil
+			miniRestore(ring)
+			ring = nil
+			miniRestore(symbols)
+			symbols = nil
 		case <-ticker.C:
 		}
 		if !idle() || (len(ring) == 0 && !clockOn) {
@@ -208,7 +218,8 @@ func runMiniLights(e *stationEpoch, gate *stationGate, ringOn, clockOn bool, end
 		t := now.Sub(started).Seconds()
 		peak := e.output.lightPeak.Swap(0)
 		level = max(level*0.74, min(1.0, max(0.0, (float64(peak)-200)/15000)))
-		f := miniPattern(t, e.output.lightReady.Load(), level)
+		ready := e.output.lightReady.Load()
+		f := miniPattern(t, ready, level)
 		scale := min(1.0, t*6)
 		if !ending.IsZero() {
 			x := now.Sub(ending).Seconds() / 0.5
@@ -246,7 +257,8 @@ func runMiniLights(e *stationEpoch, gate *stationGate, ringOn, clockOn bool, end
 		// Leave time for the native clock to redraw around minute changes.
 		if now.Second() == 59 || now.Second() == 0 {
 			miniRestore(clock)
-			clock = nil
+			miniRestore(symbols)
+			clock, symbols = nil, nil
 			continue
 		}
 		if clock == nil {
@@ -268,12 +280,30 @@ func runMiniLights(e *stationEpoch, gate *stationGate, ringOn, clockOn bool, end
 			}
 			e.report.Print("Voice clock animation active.")
 		}
+		// This display exposes auxiliary segments without a named colon.
+		// Suppress lit symbols only while animating the active voice display.
+		if ready && hideSymbols && symbols == nil && ending.IsZero() {
+			names := []string{"white:clockPLUS1", "white:clockPLUS2", "white:clockPLUS3", "white:clockPLUS4", "white:clockMINUS", "white:clockDEGREE"}
+			symbols = make([]miniLamp, 0, len(names))
+			for _, name := range names {
+				if !idle() {
+					return
+				}
+				part, err := miniSnapshot(miniLightRoot, []string{name}, false)
+				if err == nil && part[0].base > 0 && idle() && part[0].set(0) {
+					symbols = append(symbols, part[0])
+					e.report.Print("Voice clock hidden: ", name)
+				}
+			}
+		}
 		for i, v := range f.clock {
 			if !idle() {
 				return
 			}
 			if !clock[i].set(int(float64(v) * scale)) {
 				miniRestore(clock)
+				miniRestore(symbols)
+				symbols = nil
 				clock, clockOn = nil, false
 				e.report.Print("Voice clock released: external change or I/O error.")
 				break
