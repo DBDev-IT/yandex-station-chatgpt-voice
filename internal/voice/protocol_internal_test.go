@@ -270,3 +270,40 @@ func TestLateControlSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestMini9Activity(t *testing.T) {
+	var a conversationActivity
+	start := time.Now()
+	a.sample(start, 2, 20)
+	if a.recent(start) {
+		t.Fatal("noise or remote-only audio started an exchange")
+	}
+	a.sample(start, 4, 0)
+	if !a.recent(start.Add(29 * time.Second)) {
+		t.Fatal("early question lost")
+	}
+	a.sample(start.Add(27*time.Second), 0, 5)
+	if !a.recent(start.Add(50*time.Second)) || a.recent(start.Add(57*time.Second)) {
+		t.Fatal("reply or silence window incorrect")
+	}
+}
+
+func TestMini9UsageFlags(t *testing.T) {
+	for _, tc := range []struct {
+		other string
+		soft  bool
+	}{
+		{"", true},
+		{`,"audio_s":0`, false},
+		{`,"instructions":{"hang_up":true}`, false},
+		{`,"rate_limit_message":{"exceeded":true}`, false},
+		{`,"rate_limit_message":{"limit_reached":true}`, false},
+		{`,"rate_limit_message":{"exceed_limit_message":"stop"}`, false},
+	} {
+		raw := `{"type":"usage_update","limits":{"audio":{"remaining_seconds":0}}` + tc.other + "}"
+		ev, err := decodeEvent(testEnvelope(t, raw))
+		if err != nil || ev.zeroOnly != tc.soft || (!ev.ended && ev.err == nil) {
+			t.Fatalf("unexpected usage classification: %s", raw)
+		}
+	}
+}

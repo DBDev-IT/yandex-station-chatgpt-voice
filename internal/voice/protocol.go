@@ -19,8 +19,9 @@ const unknownValue = "unknown"
 const maxMessageBytes = 256 << 10
 
 type event struct {
-	ended bool
-	err   error
+	ended    bool
+	zeroOnly bool
+	err      error
 }
 
 type sessionSettings struct {
@@ -164,7 +165,9 @@ func decodeControl(data []byte, observe, late func(string)) (event, error) {
 			return event{ended: true}, nil
 		}
 		if exceeded || p.Rate.Exceeded || p.Rate.Reached || (remaining != nil && *remaining <= 0) {
-			return event{err: fmt.Errorf(
+			zeroOnly := !exceeded && !p.Rate.Exceeded && !p.Rate.Reached &&
+				p.Audio == nil && remaining != nil && *remaining == 0
+			return event{zeroOnly: zeroOnly, err: fmt.Errorf(
 				"Voice usage limit [usage_update]: message=%t exceeded=%t reached=%t audio_s_nonpositive=%t remaining_nonpositive=%t remaining_seconds=%s",
 				exceeded, p.Rate.Exceeded, p.Rate.Reached, p.Audio != nil && *p.Audio <= 0,
 				p.Limits.Audio.Remaining != nil && *p.Limits.Audio.Remaining <= 0, limitSecondsText(p.Limits.Audio.Remaining),

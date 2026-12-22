@@ -35,6 +35,24 @@ var errRemoteClosed = errors.New("remote voice connection closed")
 var errProtocolHangup = errors.New("voice protocol hangup")
 var errSetupTimeout = errors.New("voice connection setup timed out")
 
+// One media-loop writer. Control callbacks read the last timestamp atomically.
+type conversationActivity struct {
+	last    atomic.Pointer[time.Time]
+	monitor atomic.Bool
+}
+
+func (a *conversationActivity) recent(now time.Time) bool {
+	last := a.last.Load()
+	return last != nil && now.Sub(*last) < 30*time.Second
+}
+
+func (a *conversationActivity) sample(now time.Time, mic, remote uint64) {
+	// Require multiple energetic frames. A reply can extend an existing exchange.
+	if mic >= 3 || (remote >= 3 && a.recent(now)) {
+		a.last.Store(&now)
+	}
+}
+
 type peer struct {
 	pc        *webrtc.PeerConnection
 	dc        *webrtc.DataChannel
@@ -52,6 +70,7 @@ type peer struct {
 	failure   error
 	abort     context.CancelCauseFunc
 
+	activity        conversationActivity
 	controlMessages atomic.Uint64
 	micRTCPReads    atomic.Uint64
 }
@@ -260,6 +279,10 @@ func (p *peer) handleNumberedMessage(data []byte, seq uint64) {
 	switch {
 	case err != nil:
 		p.fail(err)
+	case ev.zeroOnly && p.activity.recent(time.Now()):
+		if p.activity.monitor.CompareAndSwap(false, true) && p.report != nil {
+			p.report.Print("Voice zero-only update: active conversation, watching for 30s of silence.")
+		}
 	case ev.err != nil:
 		p.fail(ev.err)
 	case ev.ended:
@@ -595,12 +618,25 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 			e.revoke(sendErr)
 		}
 	})
+	checkActivity := time.NewTicker(250 * time.Millisecond)
+	defer checkActivity.Stop()
+	var sent, received uint64
 	ticker := time.NewTicker(mediaLogInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return complete(context.Cause(ctx))
+		case <-checkActivity.C:
+			now := time.Now()
+			m := &e.output.media
+			in, out := m.sentLevel.active.Load(), m.remoteLevel.active.Load()
+			p.activity.sample(now, in-sent, out-received)
+			sent, received = in, out
+			if p.activity.monitor.Load() && !p.activity.recent(now) {
+				e.report.Print("Voice idle for 30s. Closing locally.")
+				p.cancel(errProtocolHangup)
+			}
 		case <-ticker.C:
 			logMediaProgress(p, capture, mediaReadyAt, "progress")
 		case track := <-p.tracks:

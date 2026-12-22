@@ -43,7 +43,7 @@ func openIIDetector(report *log.Logger) (*iiDetector, error) {
 		}
 		if d.custom != nil {
 			d.mode = mode
-			d.limit, d.prior, d.best = 0.300, 10, 10
+			d.limit, d.prior, d.best = 0.310, 10, 10
 			if mode == "test" {
 				d.limit = 0.325
 			}

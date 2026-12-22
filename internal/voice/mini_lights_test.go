@@ -36,7 +36,7 @@ func TestMiniFrames(t *testing.T) {
 	}
 	for i := 0; i < 6; i++ {
 		f := miniPattern(1.35*float64(i)/6, false, 0)
-		if f.ring[i] < 160 || f.ring[(i+3)%6] > 12 {
+		if f.ring[i+6] < 160 || f.ring[i] != 132 || f.ring[(i+3)%6+6] > 12 {
 			t.Fatal("wrong rotation")
 		}
 	}

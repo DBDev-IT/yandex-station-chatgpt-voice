@@ -118,12 +118,8 @@ func miniPattern(t float64, ready bool, level float64) miniFrame {
 		if ready {
 			light = 36 + 18*math.Sin(2*math.Pi*t/3) + 134*level
 		}
-		f.ring[i] = int(light)
-		f.ring[i+6] = int(light * (0.39 + 0.32*level))
-		if ready {
-			f.ring[i] = int(light * 0.80)
-			f.ring[i+6] = int(light)
-		}
+		f.ring[i] = int(light * 0.80)
+		f.ring[i+6] = int(light)
 	}
 	for d := 0; d < 4; d++ {
 		base := d * 7

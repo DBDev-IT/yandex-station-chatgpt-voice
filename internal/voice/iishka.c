@@ -75,14 +75,32 @@ float ii_feed(void *ptr,const int16_t *pcm) {
   matcher *s=ptr;
   float vec[B], best[3]={10,10,10};
   ii_train(s,pcm,vec);
+  // Also compare a raised spectral envelope, using the existing templates.
+  float shifted[B], norm=0, mean=0;
+  for(int k=0;k<B;k++){
+    float pos=fminf(B-1,k+0.28f+0.085f*k);
+    int lo=(int)pos, hi=lo==B-1?lo:lo+1;
+    shifted[k]=vec[lo]+(pos-lo)*(vec[hi]-vec[lo]);
+    mean+=shifted[k]/B;
+  }
+  for(int k=0;k<B;k++){
+    shifted[k]-=mean;
+    norm+=shifted[k]*shifted[k];
+  }
+  float scale=1/sqrtf(norm+0.01f);
+  for(int k=0;k<B;k++) shifted[k]*=scale;
   int r=s->frame++%3;
   for(int i=0;i<N;i++){
     exemplar *t=s->ex+i;
     float *row=t->cost[r], *prev=t->cost[(r+2)%3], *older=t->cost[(r+1)%3];
     float left=0;
     for(int j=1;j<=t->len;j++){
-      float d=1;
-      for(int k=0;k<B;k++) d-=vec[k]*t->ref[j-1][k];
+      float d=1, alt=1.07f;
+      for(int k=0;k<B;k++){
+        d-=vec[k]*t->ref[j-1][k];
+        alt-=shifted[k]*t->ref[j-1][k];
+      }
+      d=fminf(d,alt);
       d=fmaxf(0,d);
       float v=prev[j-1]+d;
       if(j>=2) v=fminf(v,prev[j-2]+left+d+0.08f);
