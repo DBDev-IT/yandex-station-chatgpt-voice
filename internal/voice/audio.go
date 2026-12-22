@@ -91,6 +91,7 @@ func (m *signalMeter) observe(samples []int16) {
 
 type mediaCounters struct {
 	micLevel       signalMeter
+	sentLevel      signalMeter
 	remoteLevel    signalMeter
 	outputLevel    signalMeter
 	micEncoded     atomic.Uint64
@@ -258,6 +259,23 @@ func (a *audio) callback(output, _ []byte, frames uint32) {
 	}
 }
 
+// Gain for the call only. Compress loud peaks smoothly before int16 conversion.
+func boostCallPCM(samples []int16) {
+	for i, v := range samples {
+		x := int(v) * 4
+		magnitude := max(x, -x)
+		if magnitude > 16384 {
+			d := magnitude - 16384
+			y := 16384 + (d*16383)/(16383+d)
+			if x < 0 {
+				y = -y
+			}
+			x = y
+		}
+		samples[i] = int16(x)
+	}
+}
+
 //nolint:gocognit,nilerr // Keep capture admission ordered; cancellation is carried by the owning epoch.
 func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, input <-chan captureFrame) error {
 	encoder, err := opus.NewEncoder(captureSampleRate, 1, opus.AppVoIP)
@@ -294,6 +312,8 @@ func (a *audio) send(ctx context.Context, track *webrtc.TrackLocalStaticSample, 
 		expected = frame.sequence + 1
 		haveFrame = true
 		a.media.micLevel.observe(frame.pcm[:])
+		boostCallPCM(frame.pcm[:])
+		a.media.sentLevel.observe(frame.pcm[:])
 		n, encodeErr := encoder.Encode(frame.pcm[:], packet[:])
 		if encodeErr != nil {
 			return fmt.Errorf("%w: Opus capture encoding failed", errStationAudio)

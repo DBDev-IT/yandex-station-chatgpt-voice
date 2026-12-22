@@ -571,6 +571,8 @@ func logMediaProgress(p *peer, capture *stationCapture, started time.Time, phase
 	encoded := a.media.micEncoded.Load()
 	enqueued, queued := capture.microphoneProgress()
 	decoded := a.media.remoteDecoded.Load()
+	p.report.Printf("Before Opus: boosted_peak=%d boosted_active=%d",
+		a.media.sentLevel.peak.Load(), a.media.sentLevel.active.Load())
 	p.report.Printf("Audio levels: mic_peak=%d mic_active=%d remote_peak=%d remote_active=%d output_peak=%d",
 		a.media.micLevel.peak.Load(), a.media.micLevel.active.Load(),
 		a.media.remoteLevel.peak.Load(), a.media.remoteLevel.active.Load(), a.media.outputLevel.peak.Load())

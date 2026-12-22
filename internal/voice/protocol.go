@@ -134,9 +134,9 @@ func decodeEvent(data []byte) (event, error) {
 		}
 		if exceeded || p.Rate.Exceeded || p.Rate.Reached || (remaining != nil && *remaining <= 0) {
 			return event{err: fmt.Errorf(
-				"Voice usage limit [usage_update]: message=%t exceeded=%t reached=%t audio_s_nonpositive=%t remaining_nonpositive=%t",
+				"Voice usage limit [usage_update]: message=%t exceeded=%t reached=%t audio_s_nonpositive=%t remaining_nonpositive=%t remaining_seconds=%s",
 				exceeded, p.Rate.Exceeded, p.Rate.Reached, p.Audio != nil && *p.Audio <= 0,
-				p.Limits.Audio.Remaining != nil && *p.Limits.Audio.Remaining <= 0,
+				p.Limits.Audio.Remaining != nil && *p.Limits.Audio.Remaining <= 0, limitSecondsText(p.Limits.Audio.Remaining),
 			)}, nil
 		}
 	case "tool_update":
@@ -186,4 +186,11 @@ func decodeEvent(data []byte) (event, error) {
 		return event{err: errors.New("ChatGPT reported a voice session error")}, nil
 	}
 	return event{}, nil
+}
+
+func limitSecondsText(seconds *float64) string {
+	if seconds == nil {
+		return "absent"
+	}
+	return fmt.Sprintf("%g", *seconds)
 }
