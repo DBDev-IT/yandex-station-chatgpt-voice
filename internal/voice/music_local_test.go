@@ -52,3 +52,51 @@ func TestMusicSelect(t *testing.T){
  if a:=selectMusicAction(m,musicState{});a.Query==""{t.Fatal(a)}
  if a:=selectMusicAction(m,musicState{Status:"paused",Queue:[]musicTrack{{ID:"track"}}});a.Action!="resume"{t.Fatal(a)}
 }
+
+// Reproduce the observed p/o/v sequence: user snapshot, batch patch,
+// compressed continuation and final status, not a finished snapshot.
+func TestMusic18CompactDelta(t *testing.T){
+ r:=newMusicRecognition(false)
+ var logbuf bytes.Buffer
+ report:=log.New(&logbuf,"",0)
+ r.diagnostic=true
+ events:=[]string{
+  `{"type":"chat_message_delta","delta":{"p":"","o":"add","v":{"message":{"id":"fixture-private","author":{"role":"user"},"status":"in_progress","content":{"parts":[""]}}}}}`,
+  `{"type":"chat_message_delta","delta":{"o":"patch","v":[{"p":"/message/content/parts/0","o":"replace","v":"Включи песню "},{"p":"/message/metadata/secret","o":"add","v":"private-test"}]}}`,
+  `{"type":"chat_message_delta","delta":{"p":"/message/content/parts/0","o":"append","v":"Imagine "}}`,
+  `{"type":"chat_message_delta","delta":{"v":"Dragons Believer"}}`,
+  `{"type":"chat_message_delta","delta":{"p":"","o":"patch","v":[{"p":"/message/status","o":"replace","v":"finished_successfully"},{"p":"/message/end_turn","o":"replace","v":false}]}}`,
+ }
+ for i,e:=range events{
+  if r.observe([]byte(e),report)!=(i==len(events)-1){t.Fatalf("unexpected match on event %d",i)}
+ }
+ if m:=r.result();m==nil||m.Action!="play"||m.Query!="imagine dragons believer"{t.Fatal("command mismatch")}
+ for _,secret:=range []string{"fixture-private","private-test","Imagine","Включи"}{
+  if strings.Contains(logbuf.String(),secret){t.Fatal("private string leaked")}
+ }
+}
+
+func TestMusic18AudioAndRoleBoundary(t *testing.T){
+ newUser:=`{"type":"chat_message_delta","delta":{"p":"","o":"add","v":{"message":{"id":"u","author":{"role":"user"},"status":"in_progress","content":{"parts":[{"content_type":"audio_transcription","text":""}]}}}}}`
+ appendText:=`{"type":"chat_message_delta","delta":{"p":"/message/content/parts/0/text","o":"append","v":"Включи музыку"}}`
+ final:=`{"type":"chat_message_delta","delta":{"p":"/message/status","o":"replace","v":"finished_successfully"}}`
+ for _,interrupt:=range []string{"",string(exampleMessage("assistant","in_progress","Включи музыку")),
+  `{"type":"chat_message_delta","delta":{"p":"/message/author/role","o":"replace","v":"assistant"}}`,
+  `{"type":"chat_message_delta","delta":{"p":"/message/content/parts/99/text","o":"append","v":"oops"}}`}{
+  r:=newMusicRecognition(false)
+  if r.observe([]byte(newUser),nil)||r.observe([]byte(appendText),nil){t.Fatal("matched partial")}
+  if interrupt!=""&&r.observe([]byte(interrupt),nil){t.Fatal("matched interrupt")}
+  if r.observe([]byte(final),nil)!=(interrupt==""){t.Fatal("invalid final recognition",interrupt)}
+ }
+ r:=newMusicRecognition(false)
+ if r.observe([]byte(appendText),nil)||r.observe([]byte(final),nil){t.Fatal("applied delta without user owner")}
+}
+
+func TestMusic18BatchFinalText(t *testing.T){
+ r:=newMusicRecognition(false)
+ r.observe(exampleMessage("user","in_progress",""),nil)
+ if !r.observe([]byte(`{"type":"chat_message_delta","delta":{"p":"","o":"patch","v":[{"p":"/message/content/parts/0/text","o":"replace","v":"Включи избранное"},{"p":"/message/status","o":"replace","v":"finished_successfully"}]}}`),nil){
+  t.Fatal("batched final transcript not recognized")
+ }
+ if r.result().Query!="мои лайки"{t.Fatal("wrong query")}
+}

@@ -1,4 +1,4 @@
-name: Build Station Mini 2 Music 17
+name: Build Station Mini 2 Music 18
 on:
   workflow_dispatch:
 permissions:
@@ -28,7 +28,7 @@ jobs:
           sha256sum yandex-station-chatgpt-voice > yandex-station-chatgpt-voice.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: station-mini2-music17
+          name: station-mini2-music18
           path: |
             build/yandex-station-chatgpt-voice
             build/yandex-station-chatgpt-voice.sha256

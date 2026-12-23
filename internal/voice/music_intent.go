@@ -2,6 +2,7 @@ package voice
 
 import (
  "encoding/json"
+ "strconv"
  "strings"
  "unicode"
  "unicode/utf8"
@@ -137,15 +138,200 @@ func completeUserText(w musicWire) (id,text string, ok bool) {
   if stringField(object(m["author"]),"role")!="user" || stringField(m,"status")!="finished_successfully"{return "","",false}
   id=stringField(m,"id")
   if id==""||len(id)>128{return "","",false}
-  c:=object(m["content"])
-  var parts []json.RawMessage
-  if json.Unmarshal(c["parts"],&parts)!=nil || len(parts)!=1{return "","",false}
-  if json.Unmarshal(parts[0],&text)!=nil {
-   text=stringField(object(parts[0]),"text")
-  }
+  text=musicText(m["content"])
   return id,text,text!=""&&len(text)<=1200
  }
  return "","",false
+}
+
+// A user message may be plain text or an audio transcription object. Do
+// not concatenate unrelated content parts or extract strings from metadata.
+func musicText(raw json.RawMessage) string {
+ c:=object(raw)
+ var parts []json.RawMessage
+ if json.Unmarshal(c["parts"],&parts)!=nil || len(parts)<1 || len(parts)>4{return ""}
+ result:=""
+ for _,part:=range parts{
+  var text string
+  if json.Unmarshal(part,&text)!=nil{
+   m:=object(part)
+   if m==nil{return ""}
+   kind:=stringField(m,"content_type")
+   switch kind{
+   case "", "text","audio_transcription","transcription","audio_asset_pointer","audio","input_audio":
+   default:return ""
+   }
+   for _,k:=range []string{"text","transcript","transcription"}{
+    v:=stringField(m,k)
+    if v!=""{
+     if text!="" && text!=v{return ""}
+     text=v
+    }
+   }
+   if text=="" && kind!="audio_asset_pointer" && kind!="audio" && kind!="input_audio"{continue}
+  }
+  if strings.TrimSpace(text)==""{continue}
+  if result!=""&&result!=text{return ""}
+  result=text
+ }
+ if len(result)>1200{return ""}
+ return result
+}
+
+// musicDelta assembles exactly one explicitly user-authored message in RAM.
+// The compact p/o/v wire format can omit p and o on subsequent operations.
+// A new message snapshot (including an assistant or tool) switches the
+// active target. Never run a command on partial text or on an unknown target.
+type musicDelta struct {
+ message map[string]any
+ path, op string
+ havePath, haveOp bool
+}
+func (d *musicDelta) clear(){
+ d.message=nil
+ d.path,d.op="",""
+ d.havePath,d.haveOp=false,false
+}
+func (d *musicDelta) snapshot(m map[string]json.RawMessage){
+ d.clear()
+ if stringField(object(m["author"]),"role")!="user"{return}
+ id:=stringField(m,"id")
+ if id==""||len(id)>128{return}
+ // Keep only the fields needed for role, finality and transcription.
+ var content any
+ if len(m["content"])>32768 || json.Unmarshal(m["content"],&content)!=nil{return}
+ d.message=map[string]any{
+  "id":id,"author":map[string]any{"role":"user"},
+  "status":stringField(m,"status"),"content":content,
+ }
+}
+func (d *musicDelta) final()(string,string,bool){
+ if d.message==nil || d.message["status"]!="finished_successfully"{return "","",false}
+ id,ok:=d.message["id"].(string)
+ raw,e:=json.Marshal(d.message["content"])
+ if !ok||e!=nil||len(raw)>32768{return "","",false}
+ text:=musicText(raw)
+ if text==""{return "","",false}
+ d.clear()
+ return id,text,true
+}
+
+// Apply a bounded JSON-pointer operation. Map and array mutations are
+// limited to the small user content subtree, not arbitrary event fields.
+func musicPatchValue(node any, path []string, op string, value any)(any,bool){
+ if len(path)==0{
+  switch op{
+  case "add","replace":return value,true
+  case "append":
+   a,ok:=node.(string); b,bok:=value.(string)
+   if !ok||!bok||len(a)+len(b)>32768{return nil,false}
+   return a+b,true
+  }
+  return nil,false
+ }
+ switch obj:=node.(type){
+ case map[string]any:
+  if len(path)==1&&op=="remove"{if _,ok:=obj[path[0]];!ok{return nil,false};delete(obj,path[0]);return obj,true}
+  old,exists:=obj[path[0]]
+  if !exists && !(len(path)==1 && op=="add"){return nil,false}
+  next,ok:=musicPatchValue(old,path[1:],op,value)
+  if !ok{return nil,false}
+  obj[path[0]]=next
+  return obj,true
+ case []any:
+  i,e:=strconv.Atoi(path[0])
+  if len(path)==1&&op=="add"&&path[0]=="-"{i=len(obj);e=nil}
+  if e!=nil||i<0||i>len(obj){return nil,false}
+  if len(path)==1&&op=="add"{
+   if len(obj)>=32{return nil,false}
+   obj=append(obj,nil);copy(obj[i+1:],obj[i:]);obj[i]=value
+   return obj,true
+  }
+  if i>=len(obj){return nil,false}
+  if len(path)==1&&op=="remove"{return append(obj[:i],obj[i+1:]...),true}
+  next,ok:=musicPatchValue(obj[i],path[1:],op,value)
+  if !ok{return nil,false}
+  obj[i]=next
+  return obj,true
+ }
+ return nil,false
+}
+
+func (d *musicDelta) apply(path,op string,raw json.RawMessage,depth int)bool{
+ if depth>4||len(path)>256||len(raw)>65536{return false}
+ if op=="patch" {
+  var batch []json.RawMessage
+  if json.Unmarshal(raw,&batch)!=nil||len(batch)>64{return false}
+  var lp,lo string
+  hp,ho:=false,false
+  for _,entry:=range batch{
+   item:=object(entry)
+   if item==nil{return false}
+   if _,ok:=item["p"];ok{lp=stringField(item,"p");hp=true}
+   if _,ok:=item["o"];ok{lo=stringField(item,"o");ho=true}
+   if !hp||!ho{return false}
+   target:=lp
+   if path!="" && !strings.HasPrefix(lp,"/message") {target=strings.TrimSuffix(path,"/")+lp}
+   if !d.apply(target,lo,item["v"],depth+1){return false}
+  }
+  return true
+ }
+ if d.message==nil{return false}
+ if path=="/message/status" && (op=="replace"||op=="add"){
+  var status string
+  if json.Unmarshal(raw,&status)!=nil||len(status)>64{return false}
+  d.message["status"]=status
+  return true
+ }
+ // User provenance and message identity must not change in a patch.
+ if path=="/message/id"||path=="/message/author"||strings.HasPrefix(path,"/message/author/"){return false}
+ if path=="/message/content" || strings.HasPrefix(path,"/message/content/"){
+  var v any
+  if op!="remove" && json.Unmarshal(raw,&v)!=nil{return false}
+  tail:=strings.TrimPrefix(path,"/message/content")
+  var keys []string
+  if tail!=""{
+   keys=strings.Split(strings.TrimPrefix(tail,"/"),"/")
+   if len(keys)>10{return false}
+   for i,k:= range keys{keys[i]=strings.ReplaceAll(strings.ReplaceAll(k,"~1","/"),"~0","~")}
+  }
+  next,ok:=musicPatchValue(d.message["content"],keys,op,v)
+  if !ok{return false}
+  b,e:=json.Marshal(next)
+  if e!=nil||len(b)>32768{return false}
+  d.message["content"]=next
+  return true
+ }
+ // Non-content message fields cannot affect the command.
+ if strings.HasPrefix(path,"/message/metadata/")||path=="/message/metadata"||path=="/message/end_turn"||
+    path=="/message/recipient"||path=="/message/channel"||path=="/message/create_time"||
+    path=="/message/update_time"||path=="/message/weight"||path=="/message/parent_id"||
+    path=="/message/children"||path=="/message/conversation_id"{return true}
+ return false
+}
+func (d *musicDelta) observe(w musicWire)(string,string,bool){
+ if w.Kind!="chat_message_delta"&&w.Kind!="chat_message"&&w.Kind!="chat_message_completed"{
+  return completeUserText(w)
+ }
+ if m:=messageSnapshot(w);m!=nil{
+  d.snapshot(m)
+  item:=object(w.Body["delta"])
+  // Snapshots define a fresh target. Explicit p/o may be inherited later.
+  if _,ok:=item["p"];ok{d.path=stringField(item,"p");d.havePath=true}
+  if _,ok:=item["o"];ok{d.op=stringField(item,"o");d.haveOp=true}
+  if d.message!=nil&&!d.havePath{d.path="";d.havePath=true}
+  return d.final()
+ }
+ if d.message==nil{return "","",false}
+ item:=object(w.Body["delta"])
+ if item==nil{d.clear();return "","",false}
+ if _,ok:=item["p"];ok{d.path=stringField(item,"p");d.havePath=true}
+ if _,ok:=item["o"];ok{d.op=stringField(item,"o");d.haveOp=true}
+ if !d.havePath||!d.haveOp||!d.apply(d.path,d.op,item["v"],0){
+  d.clear()
+  return "","",false
+ }
+ return d.final()
 }
 
 func safeEventWord(s string) string {
@@ -155,6 +341,8 @@ func safeEventWord(s string) string {
   "response.audio_transcript.done","response.audio_transcript.delta","response.done","conversation.item.created",
   "conversation.item.input_audio_transcription.delta","input_audio_buffer.speech_started","input_audio_buffer.speech_stopped",
   "audio_transcription","transcription","transcription_update","message","message_update","transcript","transcript_update",
+  "user_transcription","user_transcript","audio_transcript","input_transcription","transcription_complete",
+  "transcript_complete","user_message","user_message_transcription","speech_transcription","final_transcript",
   "response","conversation_update","voice_state_update","session.update","data_message":
   return s
  default:
@@ -165,7 +353,7 @@ func safeEventWord(s string) string {
 // Only field names from this fixed set may appear in diagnostics. No text,
 // IDs, URLs, credentials, or raw event values are logged.
 func musicWireShape(w musicWire) string {
- keys:=[]string{"delta","message","author","content","status","transcript","item","item_id","event_id","role","text","parts","is_final","final","new_state","update_type","p","o","v","end_turn","message_id","data","metadata","path","op","value"}
+ keys:=[]string{"id","delta","message","author","content","status","transcript","item","item_id","event_id","role","text","parts","is_final","final","new_state","update_type","p","o","v","end_turn","message_id","data","metadata","path","op","value","content_type","transcription"}
  list:=func(m map[string]json.RawMessage) string {
   var found []string
   for _,k:=range keys{if _,ok:=m[k];ok{found=append(found,k)}}
@@ -176,9 +364,16 @@ func musicWireShape(w musicWire) string {
  if d:=object(w.Body["delta"]);d!=nil{
   out+=" delta="+list(d)
   if v:=object(d["v"]);v!=nil{out+=" value="+list(v)}
-  p:=stringField(d,"p")
-  switch p{
-  case "/message/status","/message/content/parts/0","/message/content/parts","/message/author/role","/message/end_turn","/message","/message/content","/message/metadata":out+=" path="+p
+  out+=" path="+musicSafePath(stringField(d,"p"))
+  var batch []json.RawMessage
+  if json.Unmarshal(d["v"],&batch)==nil && len(batch)>0 {
+   var shapes []string
+   for _,part:=range batch{
+    if len(shapes)>=16{break}
+    patch:=object(part)
+    if patch!=nil{shapes=append(shapes,musicSafePath(stringField(patch,"p"))+":"+musicSafeOp(stringField(patch,"o")))}
+   }
+   out+=" batch="+strings.Join(shapes,",")
   }
   switch op:=stringField(d,"o");op{case "add","replace","append","patch","remove":out+=" op="+op}
  }
@@ -193,9 +388,36 @@ func musicWireShape(w musicWire) string {
   status:=stringField(m,"status")
   switch status{case "finished_successfully","in_progress","finished","failed","complete":default:status="unknown"}
   out+=" role="+role+" status="+status+" message="+list(m)+" content="+list(object(m["content"]))
+  var parts []json.RawMessage
+  if json.Unmarshal(object(m["content"])["parts"],&parts)==nil && len(parts)>0{
+   var kinds []string
+   for _,part:=range parts{
+    if len(kinds)>=4{break}
+    if obj:=object(part);obj!=nil{kinds=append(kinds,"object("+list(obj)+")")}else{
+     var s string
+     if json.Unmarshal(part,&s)==nil{kinds=append(kinds,"string")}else{kinds=append(kinds,"other")}
+    }
+   }
+   out+=" parts="+strings.Join(kinds,",")
+  }
  }
  if w.Kind=="state_update" {
   switch s:=stringField(w.Body,"new_state");s{case "listening","speaking","thinking","idle":out+=" state="+s}
  }
  return out
+}
+
+func musicSafePath(p string)string{
+ switch p {
+ case "":return "root-or-omitted"
+ case "/message","/message/status","/message/id","/message/author","/message/author/role","/message/end_turn","/message/content","/message/content/parts","/message/content/parts/0","/message/content/parts/1","/message/content/parts/-","/message/content/parts/0/text","/message/content/parts/1/text","/message/content/parts/0/transcript","/message/content/parts/0/transcription","/message/content/parts/1/transcription","/message/metadata","/message/recipient","/message/channel","/message/update_time","/status","/content","/content/parts/0","/content/parts/0/text","/content/parts/0/transcription","/end_turn":return p
+ default:
+  if strings.HasPrefix(p,"/message/metadata/"){return "metadata-child"}
+  if strings.HasPrefix(p,"/message/content/"){return "content-child"}
+  return "other-path"
+ }
+}
+func musicSafeOp(op string)string{
+ switch op{case "add","replace","append","patch","remove":return op}
+ return "other"
 }

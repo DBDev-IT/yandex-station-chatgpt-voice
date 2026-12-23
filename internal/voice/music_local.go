@@ -98,6 +98,7 @@ type musicRecognition struct{
  first bool
  prior bool
  diagnostic bool
+ delta musicDelta
  pending *musicIntent
  seen map[string]bool
  shapes map[string]bool
@@ -118,7 +119,7 @@ func (r *musicRecognition) observe(data []byte,report *log.Logger) bool{
   }
  }
  if r.pending!=nil{return false}
- id,text,ok:=completeUserText(w)
+ id,text,ok:=r.delta.observe(w)
  if !ok||r.seen[id]||len(r.seen)>=128{return false}
  r.seen[id]=true
  inContext:=r.prior&&r.first
