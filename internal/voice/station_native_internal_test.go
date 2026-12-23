@@ -22,3 +22,10 @@ func TestNativeSpotterConstructorReportsVendorFailure(t *testing.T) {
 		t.Fatalf("native constructor did not return the vendor error safely: %v\n%s", err, output)
 	}
 }
+
+func TestMusic19WakeProfiles(t *testing.T) {
+ stock := "thresholds 0.44\nsubthresholds 0.22\nfreq-filter-threshold -3.6\n"
+ if got:=wakeFlags(stock,"normal");got!="thresholds 0.40\nsubthresholds 0.20\nfreq-filter-threshold -3.6\n"{t.Fatal(got)}
+ if got:=wakeFlags(stock,"stock");got!=stock{t.Fatal(got)}
+ if got:=wakeFlags(stock,"high");got!="thresholds 0.36\nsubthresholds 0.18\nfreq-filter-threshold -3.6\n"{t.Fatal(got)}
+}

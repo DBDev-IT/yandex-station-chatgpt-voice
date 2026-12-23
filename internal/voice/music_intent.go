@@ -57,6 +57,19 @@ func matchMusicIntent(text string, musicContext bool) (musicIntent,bool) {
   "какая песня играет":{Action:"status"},
   "что за песня":{Action:"status"},
   "перемешай музыку":{Action:"shuffle-on"},
+  "поставь лайк":{Action:"like"},
+  "поставь лайк песне":{Action:"like"},
+  "добавь в мои лайки":{Action:"like"},
+  "добавь в лайки":{Action:"like"},
+  "добавь в избранное":{Action:"like"},
+  "добавь эту песню в избранное":{Action:"like"},
+  "поставь на повтор":{Action:"repeat-on"},
+  "поставь песню на повтор":{Action:"repeat-on"},
+  "включи повтор":{Action:"repeat-on"},
+  "повторяй эту песню":{Action:"repeat-on"},
+  "выключи повтор":{Action:"repeat-off"},
+  "отключи повтор":{Action:"repeat-off"},
+  "убери повтор":{Action:"repeat-off"},
  }
  if m,ok:=exact[q];ok{return m,true}
  if musicContext {
@@ -420,4 +433,34 @@ func musicSafePath(p string)string{
 func musicSafeOp(op string)string{
  switch op{case "add","replace","append","patch","remove":return op}
  return "other"
+}
+
+func musicAliasNormalize(s string) string {
+ s=strings.Map(func(r rune) rune {
+  switch r {case ',', '.', '!', '?', '«', '»':return -1}
+  return unicode.ToLower(r)
+ },s)
+ s=strings.Join(strings.Fields(s)," ")
+ s=strings.TrimSpace(strings.TrimPrefix(s,"алиса "))
+ return strings.TrimSpace(strings.TrimSuffix(s," пожалуйста"))
+}
+func matchMusicAlias(text string,aliases map[string]string)(musicIntent,bool){
+ if len(text)>1200||strings.ContainsAny(text,"\r\n\x00")||len(aliases)>40{return musicIntent{},false}
+ q:=musicAliasNormalize(text)
+ if a,ok:=aliases[q];ok{
+  switch a{
+  case "what":return musicIntent{Action:"status"},true
+  case "recommendations","pause","resume","stop","next","previous","shuffle-on","shuffle-off","like","repeat-on","repeat-off":
+   return musicIntent{Action:a},true
+  }
+ }
+ best:=""
+ for phrase,a:=range aliases{
+  if a!="play"||!strings.HasSuffix(phrase," {query}")||strings.Count(phrase,"{query}")!=1{continue}
+  prefix:=strings.TrimSuffix(phrase,"{query}")
+  if len(prefix)>len(best)&&strings.HasPrefix(q,prefix){best=prefix}
+ }
+ if best==""{return musicIntent{},false}
+ // Reuse the same safe search policy, not arbitrary URLs or shell strings.
+ return matchMusicIntent("включи песню "+strings.TrimSpace(q[len(best):]),false)
 }

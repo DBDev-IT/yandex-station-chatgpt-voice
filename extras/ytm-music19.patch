@@ -1,0 +1,375 @@
+diff --git a/source/main.go b/source/main.go
+index e754cc0..40c987c 100644
+--- a/source/main.go
++++ b/source/main.go
+@@ -30,6 +30,7 @@ import (
+ )
+ 
+ const version = "0.7.8"
++const musicFeatures = "Music19 like repeat"
+ const relayAddr = "127.0.0.1:18883"
+ 
+ func dataDir() string {
+@@ -60,6 +61,7 @@ type State struct {
+ 	NativeMedia bool        `json:"native_media"`
+ 	Radio       bool        `json:"radio"`
+ 	Shuffle     bool        `json:"shuffle"`
++	Repeat      bool        `json:"repeat"`
+ 	Auth        *AuthStatus `json:"auth,omitempty"`
+ }
+ type request struct {
+@@ -144,7 +146,7 @@ func (s *Server) snapshot() State {
+ 	defer s.mu.Unlock()
+ 	v := s.state
+ 	options := s.settingsLocked()
+-	v.Radio, v.Shuffle = options.Radio, options.Shuffle
++	v.Radio, v.Shuffle, v.Repeat = options.Radio, options.Shuffle, options.Repeat
+ 	v.Queue = append([]Track(nil), v.Queue...)
+ 	for i := range v.Queue {
+ 		if v.Queue[i].ThumbnailURL == "" {
+@@ -179,6 +181,13 @@ func (s *Server) stopLocked() {
+ }
+ func (s *Server) command(ctx context.Context, r request) response {
+ 	switch r.Action {
++	case "check-music19":
++		v := s.snapshot()
++		return response{State: &v}
++	case "like":
++		return s.likeCurrent(ctx, r.Query)
++	case "repeat-on", "repeat-off":
++		return s.setRepeat(r.Action == "repeat-on")
+ 	case "config-get", "config-set":
+ 		return s.settingsCommand(r)
+ 	case "shuffle-on", "shuffle-off":
+@@ -720,7 +729,15 @@ func voiceAction(text string) (string, string, bool) {
+ 			return "recommendations", "", true
+ 		}
+ 	}
+-	if q == "перемешай очередь" || q == "включи перемешивание" {
++	switch q {
++ case "поставь лайк", "добавь в мои лайки", "добавь в лайки", "добавь в избранное", "лайк текущему треку":
++  return "like", "", true
++ case "поставь на повтор", "включи повтор", "повторяй эту песню", "повторяй трек":
++  return "repeat-on", "", true
++ case "выключи повтор", "убери повтор", "отключи повтор":
++  return "repeat-off", "", true
++ }
++ if q == "перемешай очередь" || q == "включи перемешивание" {
+ 		return "shuffle-on", "", true
+ 	}
+ 	if q == "выключи перемешивание" {
+@@ -1121,6 +1138,8 @@ func help() {
+   auth status | auth check   состояние / проверка входа
+   logout                     удалить сессию YouTube Music
+   liked | playlists          лайки / личные плейлисты
++  like                       лайк текущему треку
++  repeat-on | repeat-off     повтор текущего трека
+   playlist ID                включить личный плейлист
+   play "мои лайки"            включить понравившиеся
+   web status                 адреса локальной HTTP-панели
+@@ -1296,6 +1315,9 @@ func main() {
+ 	case "--help", "-h", "help":
+ 		help()
+ 		return
++	case "--music19-check":
++		fmt.Println(musicFeatures)
++		return
+ 	case "--version", "version":
+ 		fmt.Println(version)
+ 		return
+diff --git a/source/music19.go b/source/music19.go
+new file mode 100644
+index 0000000..f759c37
+--- /dev/null
++++ b/source/music19.go
+@@ -0,0 +1,74 @@
++package main
++
++import (
++ "context"
++ "errors"
++ "fmt"
++ "time"
++)
++
++// Validate the exact current track and account before sending an idempotent
++// user-requested mutation. Never fall back to an anonymous or other account.
++func (s *Server) likeCurrent(ctx context.Context, expected string) response {
++ v:=s.snapshot()
++ if v.Index<0||v.Index>=len(v.Queue)||!(v.Status=="playing"||v.Status=="paused"||v.Status=="buffering"){
++  return response{Error:"Сейчас ничего не играет"}
++ }
++ id:=v.Queue[v.Index].ID
++ if !videoID.MatchString(id)||(expected!=""&&expected!=id){return response{Error:"Трек изменился; повтори команду"}}
++ if err:=s.catalog.likeVideo(ctx,id);err!=nil{return s.catalogError(err)}
++ return response{State:ptrState(s.snapshot())}
++}
++func (c *Catalog) likeVideo(ctx context.Context,id string) error{
++ if !videoID.MatchString(id){return errors.New("Неверный ID трека")}
++ c.authChange.Lock()
++ defer c.authChange.Unlock()
++ auth:=c.credentials()
++ if auth==nil{return errNoAccount}
++ if e:=c.requireAuth(ctx);e!=nil{return e}
++ payload:=map[string]any{"target":map[string]any{"videoId":id}}
++ var e error
++ if auth.isTV(){
++  _,e=c.tvRequest(ctx,"like/like",payload,auth)
++ }else{
++  _,e=c.requestWithAuth(ctx,"like/like",payload,auth)
++ }
++ if e!=nil{return e}
++ // Discard cached likes, not stream URLs. A subsequent liked command
++ // must fetch the account library again.
++ c.mu.Lock()
++ c.cache=map[string]catalogEntry{}
++ c.mu.Unlock()
++ // Check the first page (new likes normally appear first). Do not report
++ // success solely from HTTP 200. No unbounded retries or account mutation.
++ for i:=0;i<2;i++{
++  if i>0{
++   select{case <-ctx.Done():return ctx.Err();case <-time.After(800*time.Millisecond):}
++  }
++  out,e:=c.requestWithAuth(ctx,"browse",map[string]any{"browseId":"VLLM"},auth)
++  if e!=nil{break}
++  for _,t:=range parseTracks(browseContents(out)){if t.ID==id{return nil}}
++ }
++ return fmt.Errorf("Запрос лайка отправлен, но в списке любимых подтвердить его не удалось")
++}
++
++func (s *Server) setRepeat(enabled bool) response{
++ patch:=SettingsPatch{Repeat:&enabled}
++ result:=s.settingsCommand(request{Action:"config-set",Settings:&patch})
++ if result.Error!=""{return result}
++ return response{State:ptrState(s.snapshot())}
++}
++
++// Return true when repeat handled EOS or the queue already changed. Recheck
++// track identity and generation immediately before restarting.
++func (s *Server) repeatFinished(g uint64,id string) bool{
++ s.mu.Lock()
++ if s.generation!=g||s.closing{s.mu.Unlock();return true}
++ if s.queueCast||!s.settingsLocked().Repeat||s.state.Index<0||s.state.Index>=len(s.state.Queue)||s.state.Queue[s.state.Index].ID!=id{
++  s.mu.Unlock();return false
++ }
++ s.state.PositionMS=0
++ s.mu.Unlock()
++ s.startGuarded(0,false,0,&g)
++ return true
++}
+diff --git a/source/music19_test.go b/source/music19_test.go
+new file mode 100644
+index 0000000..2f255bf
+--- /dev/null
++++ b/source/music19_test.go
+@@ -0,0 +1,41 @@
++package main
++
++import (
++ "context"
++ "testing"
++)
++
++func TestMusic19TVLikeAndVerify(t *testing.T) {
++ const id="aaaaaaaaaaa"
++ rated:=false
++ c, fake:=tvCatalog(t,func(endpoint string,body map[string]any)any{
++  switch endpoint {
++  case "like/like":
++   if get(body,"target","videoId")!=id{t.Fatal("wrong video")}
++   rated=true
++   return map[string]any{}
++  case "browse":
++   if !rated||body["browseId"]!="VLLM"{t.Fatal("verification before rating")}
++   return tvPlaylistPage([]any{tvTile(id,"LM","Track","Artist","3:00")},"")
++  default:t.Fatalf("unexpected endpoint %s",endpoint);return nil
++  }
++ })
++ if err:=c.likeVideo(context.Background(),id);err!=nil{t.Fatal(err)}
++ if !rated||len(fake.calls)<3{t.Fatal("no rating confirmation")}
++}
++
++func TestMusic19RepeatAndLikeActionSettings(t *testing.T){
++ t.Setenv("YTM_ALICE_DATA",t.TempDir())
++ settings:=defaultSettings()
++ settings.VoiceCommands=map[string]string{"плюсик":"like","зацикли":"repeat-on","без повтора":"repeat-off"}
++ if err:=validateSettings(settings);err!=nil{t.Fatal(err)}
++ s:=&Server{settings:&settings}
++ for phrase,want:=range map[string]string{"поставь лайк":"like","поставь на повтор":"repeat-on","убери повтор":"repeat-off","плюсик":"like","зацикли":"repeat-on"}{
++  a,_,ok:=s.voiceAction(phrase);if !ok||a!=want{t.Fatal(phrase,a,ok)}
++ }
++ if out:=s.setRepeat(true);out.State==nil||!out.State.Repeat{t.Fatal(out)}
++ if out:=s.setRepeat(false);out.State==nil||out.State.Repeat{t.Fatal(out)}
++ if out:=s.likeCurrent(context.Background(),"aaaaaaaaaaa");out.Error==""{t.Fatal("rated without a track")}
++ // A stale generation must not restart any music.
++ if !s.repeatFinished(99,"aaaaaaaaaaa"){t.Fatal("stale EOS not discarded")}
++}
+diff --git a/source/playback_options.go b/source/playback_options.go
+index 3cbc134..83a62e6 100644
+--- a/source/playback_options.go
++++ b/source/playback_options.go
+@@ -67,7 +67,7 @@ func (s *Server) shuffleQueue(enabled bool) response {
+ // never be revived by a slow recommendation request.
+ func (s *Server) fillRadio(g uint64, id string) {
+ 	s.mu.Lock()
+-	if s.generation != g || s.queueCast || !s.settingsLocked().Radio || s.state.Index+1 < len(s.state.Queue) {
++	if s.generation != g || s.queueCast || s.settingsLocked().Repeat || !s.settingsLocked().Radio || s.state.Index+1 < len(s.state.Queue) {
+ 		s.mu.Unlock()
+ 		return
+ 	}
+@@ -88,7 +88,7 @@ func (s *Server) fillRadio(g uint64, id string) {
+ 	}
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if s.generation != g || s.closing || s.queueCast || !s.settingsLocked().Radio {
++	if s.generation != g || s.closing || s.queueCast || s.settingsLocked().Repeat || !s.settingsLocked().Radio {
+ 		return
+ 	}
+ 	added := newRadioTracks(s.state.Queue, task.tracks)
+@@ -108,7 +108,10 @@ type radioLoad struct {
+ }
+ 
+ func (s *Server) finishQueue(g uint64, id string) {
+-	s.fillRadio(g, id)
++ // Only natural EOS enters finishQueue. Never retry failed streams forever.
++ if s.repeatFinished(g,id) { return }
++ s.fillRadio(g, id)
++ if s.repeatFinished(g,id) { return }
+ 	s.mu.Lock()
+ 	if s.generation != g || s.closing {
+ 		s.mu.Unlock()
+diff --git a/source/settings.go b/source/settings.go
+index 92c9552..805de1f 100644
+--- a/source/settings.go
++++ b/source/settings.go
+@@ -19,6 +19,7 @@ type Settings struct {
+ 	WebAddr        string            `json:"web_addr"`
+ 	Radio          bool              `json:"radio"`
+ 	Shuffle        bool              `json:"shuffle"`
++	Repeat         bool              `json:"repeat"`
+ 	AnnounceText   string            `json:"announce_text"`
+ 	AnnounceErrors bool              `json:"announce_errors"`
+ 	PlaybackLED    bool              `json:"playback_led"`
+@@ -31,6 +32,7 @@ type SettingsPatch struct {
+ 	WebAddr        *string           `json:"web_addr,omitempty"`
+ 	Radio          *bool             `json:"radio,omitempty"`
+ 	Shuffle        *bool             `json:"shuffle,omitempty"`
++	Repeat         *bool             `json:"repeat,omitempty"`
+ 	AnnounceText   *string           `json:"announce_text,omitempty"`
+ 	AnnounceErrors *bool             `json:"announce_errors,omitempty"`
+ 	PlaybackLED    *bool             `json:"playback_led,omitempty"`
+@@ -103,7 +105,7 @@ func validateSettings(value Settings) error {
+ 			if !strings.HasSuffix(phrase, " {query}") || strings.Count(phrase, "{query}") != 1 {
+ 				return errors.New("команда поиска должна заканчиваться на {query}")
+ 			}
+-		case "pause", "resume", "stop", "next", "previous", "what", "recommendations", "shuffle-on", "shuffle-off":
++		case "pause", "resume", "stop", "next", "previous", "what", "recommendations", "shuffle-on", "shuffle-off", "like", "repeat-on", "repeat-off":
+ 			if strings.ContainsAny(phrase, "{}") {
+ 				return errors.New("{query} используется только для поиска")
+ 			}
+@@ -186,6 +188,9 @@ func (s *Server) settingsCommand(r request) response {
+ 		if p.Shuffle != nil {
+ 			value.Shuffle = *p.Shuffle
+ 		}
++		if p.Repeat != nil {
++			value.Repeat = *p.Repeat
++		}
+ 		if p.AnnounceText != nil {
+ 			value.AnnounceText = *p.AnnounceText
+ 		}
+@@ -236,7 +241,7 @@ func configRequest(args []string) (request, error) {
+ 	key, value := args[1], strings.Join(args[2:], " ")
+ 	var raw any = value
+ 	switch key {
+-	case "radio", "shuffle", "playback_led", "announce_errors", "youtube_only":
++	case "radio", "shuffle", "repeat", "playback_led", "announce_errors", "youtube_only":
+ 		v, err := strconv.ParseBool(value)
+ 		if err != nil {
+ 			return request{}, errors.New("нужно true или false")
+diff --git a/source/tv_catalog.go b/source/tv_catalog.go
+index 43e2b59..78399e4 100644
+--- a/source/tv_catalog.go
++++ b/source/tv_catalog.go
+@@ -58,8 +58,11 @@ func (c *Catalog) tvRequest(ctx context.Context, endpoint string, body map[strin
+ 			continue
+ 		}
+ 		defer resp.Body.Close()
+-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
+-			c.setAuthResult(auth, nil, errTVExpired)
++		if resp.StatusCode == 403 && endpoint == "like/like" {
++   return nil, errors.New("YouTube TV не разрешил поставить лайк")
++  }
++  if resp.StatusCode == 401 || resp.StatusCode == 403 {
++   c.setAuthResult(auth, nil, errTVExpired)
+ 			return nil, errTVExpired
+ 		}
+ 		if resp.StatusCode != 200 {
+diff --git a/source/web.go b/source/web.go
+index 8778651..1c3b1fb 100644
+--- a/source/web.go
++++ b/source/web.go
+@@ -228,6 +228,9 @@ func (p *webPanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	allowed := map[string]bool{"config-get": true, "config-set": true, "recommendations": true, "shuffle-on": true, "shuffle-off": true, "status": true, "queue": true, "search": true, "liked": true, "play": true, "select": true, "jump": true, "playlists": true, "playlist": true, "next": true, "previous": true, "pause": true, "resume": true, "toggle": true, "stop": true, "announce-on": true, "announce-off": true, "auth-status": true, "auth-check": true, "auth-import": true, "auth-discover": true, "auth-accounts": true, "auth-select": true, "auth-logout": true, "auth-tv-start": true, "auth-tv-status": true, "auth-tv-cancel": true}
+ 	allowed["seek"] = true
++	allowed["like"] = true
++	allowed["repeat-on"] = true
++	allowed["repeat-off"] = true
+ 	if !allowed[command.Action] || len([]rune(command.Query)) > 500 {
+ 		webError(w, 400, "команда панели не поддерживается")
+ 		return
+diff --git a/source/web/app.js b/source/web/app.js
+index 6c8cbc6..7986b74 100644
+--- a/source/web/app.js
++++ b/source/web/app.js
+@@ -125,6 +125,9 @@ function renderState(next) {
+   const toggleIcon=playing?'pause':'play';
+   if($('toggle').dataset.icon!==toggleIcon){$('toggle').replaceChildren(icon(toggleIcon));$('toggle').dataset.icon=toggleIcon;$('toggle').setAttribute('aria-label',playing?'Пауза':'Продолжить');}
+   $('toggle').disabled=!track;$('stop').disabled=!track;$('previous').disabled=!track||state.index===0;$('next').disabled=!track||state.index>=state.queue.length-1;
++  $('like-track').disabled=!track||!state.logged_in||!['playing','paused','buffering'].includes(state.status);
++  $('repeat-track').setAttribute('aria-pressed',String(!!state.repeat));
++  $('repeat-track').textContent=state.repeat?'Повтор: включён':'Повтор трека';
+   const duration=track?.duration_ms||0;
+   trackDuration=duration;
+   if(!scrubbing){
+@@ -293,7 +296,7 @@ $('connect-account').onclick=()=>perform($('connect-account'),async()=>{
+  $('cookie-file').value='';$('account-choice').hidden=true;loadedLiked=false;loadedPlaylists=false;
+  notice('Подключён профиль '+selected.name+'.',true);await request('/api/state');
+ });
+-const voiceActions={play:'Найти и включить',recommendations:'Рекомендации',pause:'Пауза',resume:'Продолжить',stop:'Стоп',next:'Следующий трек',previous:'Предыдущий трек',what:'Название трека','shuffle-on':'Перемешать','shuffle-off':'По порядку'};
++const voiceActions={like:'Поставить лайк','repeat-on':'Включить повтор трека','repeat-off':'Выключить повтор трека',play:'Найти и включить',recommendations:'Рекомендации',pause:'Пауза',resume:'Продолжить',stop:'Стоп',next:'Следующий трек',previous:'Предыдущий трек',what:'Название трека','shuffle-on':'Перемешать','shuffle-off':'По порядку'};
+ function addVoiceAlias(phrase='',action='play') {
+  const row=document.createElement('div');row.className='voice-alias';
+  const input=document.createElement('input');input.type='text';input.maxLength=120;input.placeholder='сыграй {query}';input.value=phrase;input.setAttribute('aria-label','Фраза голосовой команды');
+@@ -346,3 +349,10 @@ async function init(){
+  schedulePoll();
+ }
+ init();
++
++$('like-track').onclick=()=>perform($('like-track'),async()=>{
++ const id=state?.queue?.[state.index]?.id;if(!id)return;
++ await command('like',{query:id});
++ loadedLiked=false;notice('Лайк подтверждён в YouTube Music.',true);
++});
++$('repeat-track').onclick=()=>perform($('repeat-track'),()=>command(state?.repeat?'repeat-off':'repeat-on'));
+diff --git a/source/web/index.html b/source/web/index.html
+index 2528096..5ee35f1 100644
+--- a/source/web/index.html
++++ b/source/web/index.html
+@@ -33,6 +33,7 @@
+      </div>
+      <div class="time-labels"><span id="elapsed">0:00</span><span id="duration">0:00</span></div>
+    </div>
++   <div class="button-row"><button id="like-track" class="secondary-button" disabled>♡ Поставить лайк</button><button id="repeat-track" class="secondary-button" aria-pressed="false">Повтор трека</button></div>
+    <p class="quiet-note">Играет на колонке · страницу можно закрыть</p>
+   </div>
+  </section>
+@@ -61,7 +62,7 @@
+     <div><dt>Следующий трек</dt><dd>«Алиса, следующий трек»</dd></div>
+     <div><dt>Предыдущий трек</dt><dd>«Алиса, предыдущий трек»</dd></div>
+     <div><dt>Остановить</dt><dd>«Алиса, стоп»</dd></div>
+-    <div><dt>Узнать название</dt><dd>«Алиса, что сейчас играет?»</dd></div>
++    <div><dt>Лайк текущему треку</dt><dd>«Алиса, поставь лайк»</dd></div><div><dt>Повтор трека</dt><dd>«Алиса, поставь на повтор» / «выключи повтор»</dd></div><div><dt>Узнать название</dt><dd>«Алиса, что сейчас играет?»</dd></div>
+    </dl></article>
+   </div>
+  </section>

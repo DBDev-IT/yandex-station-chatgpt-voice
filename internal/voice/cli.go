@@ -37,7 +37,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	case "check-music":
 		if len(args) != 1 { return errors.New("check-music takes no arguments") }
 		if _, err := musicRPC(ctx, musicSocket, musicIntent{Action:"status"}); err != nil { return err }
-		_, err := fmt.Fprintln(out, "Music18 local IPC OK")
+		_, err := fmt.Fprintln(out, "Music19 local IPC OK")
 		return err
 	case "check-alisa":
 		d, err := newNativeSpotter()

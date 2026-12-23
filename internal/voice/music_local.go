@@ -30,6 +30,7 @@ type musicState struct {
  Index int `json:"index"`
  Queue []musicTrack `json:"queue"`
  LoggedIn bool `json:"logged_in"`
+ Aliases map[string]string `json:"-"`
 }
 func (s musicState) track() musicTrack{
  if s.Index<0 || s.Index>=len(s.Queue){return musicTrack{}}
@@ -45,7 +46,7 @@ func (s musicState) sameTrack(t musicState)bool{
 func musicRPC(ctx context.Context,socket string,m musicIntent)(musicState,error){
  var empty musicState
  switch m.Action{
- case "status","play","pause","resume","stop","next","previous","recommendations","shuffle-on":
+ case "status","play","pause","resume","stop","next","previous","recommendations","shuffle-on","shuffle-off","like","repeat-on","repeat-off","config-get":
  default:return empty,errors.New("unsupported local music action")
  }
  if len(m.Query)>1200{return empty,errors.New("music search too long")}
@@ -55,21 +56,23 @@ func musicRPC(ctx context.Context,socket string,m musicIntent)(musicState,error)
  // Status and playback controls use short deadlines; the service's own play
  // request budget is 45 seconds. Never pass the command to a shell.
  deadline:=time.Now().Add(48*time.Second)
- if m.Action=="status"||m.Action=="pause"||m.Action=="stop" {deadline=time.Now().Add(1800*time.Millisecond)}
+ if m.Action=="status"||m.Action=="pause"||m.Action=="stop"||m.Action=="config-get" {deadline=time.Now().Add(1800*time.Millisecond)}
  if d,ok:=ctx.Deadline();ok&&d.Before(deadline){deadline=d}
  if err=conn.SetDeadline(deadline);err!=nil{return empty,errors.New("music IPC deadline failed")}
  stop:=context.AfterFunc(ctx,func(){_ = conn.Close()})
  defer stop()
  request:=struct{Action string `json:"action"`;Query string `json:"query,omitempty"`}{m.Action,m.Query}
  if json.NewEncoder(conn).Encode(request)!=nil{return empty,errors.New("music request failed")}
- var out struct{State *musicState `json:"state"`;Error string `json:"error"`}
+ var out struct{State *musicState `json:"state"`;Error string `json:"error"`;Settings *struct{Aliases map[string]string `json:"voice_commands"`} `json:"settings"`}
  if json.NewDecoder(io.LimitReader(conn,musicReplyLimit)).Decode(&out)!=nil{return empty,errors.New("music response failed")}
+ if m.Action=="config-get" && out.Error=="" && out.Settings!=nil && len(out.Settings.Aliases)<=40{return musicState{Aliases:out.Settings.Aliases},nil}
  if out.Error!="" || out.State==nil{return empty,errors.New("music service rejected command")}
  return *out.State,nil
 }
 
 type musicWake struct{
  initial musicState
+ aliases map[string]string
  paused bool
  command *musicIntent
 }
@@ -88,6 +91,7 @@ func beginMusic(ctx context.Context,report *log.Logger)*musicWake{
    report.Print("Music paused for Voice.")
   }
  }
+ if cfg,e:=musicRPC(ctx,musicSocket,musicIntent{Action:"config-get"});e==nil{w.aliases=cfg.Aliases}
  return w
 }
 
@@ -97,6 +101,7 @@ type musicRecognition struct{
  mu sync.Mutex
  first bool
  prior bool
+ aliases map[string]string
  diagnostic bool
  delta musicDelta
  pending *musicIntent
@@ -124,7 +129,8 @@ func (r *musicRecognition) observe(data []byte,report *log.Logger) bool{
  r.seen[id]=true
  inContext:=r.prior&&r.first
  r.first=false
- intent,match:=matchMusicIntent(text,inContext)
+ intent,match:=matchMusicAlias(text,r.aliases)
+ if !match{intent,match=matchMusicIntent(text,inContext)}
  if report!=nil{
   if match{report.Print("Music user final: matched action=",intent.Action)}else if r.diagnostic{report.Print("Music user final: no match")}
  }
@@ -194,6 +200,14 @@ func finishMusic(ctx context.Context,w *musicWake,report *log.Logger){
   restoreMusic(ctx,w,report)
   return
  }
+ if m.Action=="like"{
+  if !s.LoggedIn||!w.initial.context()||!w.initial.sameTrack(s){
+   report.Print("Music like rejected: no stable active track or account")
+   restoreMusic(ctx,w,report)
+   return
+  }
+  m.Query=w.initial.track().ID
+ }
  m=selectMusicAction(m,s)
  if _,e=musicRPC(ctx,musicSocket,m);e!=nil{
   report.Print("Music command failed: ",m.Action)
@@ -201,6 +215,6 @@ func finishMusic(ctx context.Context,w *musicWake,report *log.Logger){
   if m.Action!="stop"&&m.Action!="pause"{restoreMusic(ctx,w,report)}
  }else{
   report.Print("Music command accepted: ",m.Action)
-  if m.Action=="shuffle-on"{restoreMusic(ctx,w,report)}
+  if m.Action=="shuffle-on"||m.Action=="shuffle-off"||m.Action=="like"||m.Action=="repeat-on"||m.Action=="repeat-off"{restoreMusic(ctx,w,report)}
  }
 }

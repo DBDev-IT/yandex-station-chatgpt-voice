@@ -502,7 +502,9 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 	}
 	ctx = p.ctx
 	if e.music != nil {
-		p.music.Store(newMusicRecognition(e.music.initial.context()))
+		recognition := newMusicRecognition(e.music.initial.context())
+		recognition.aliases = e.music.aliases
+		p.music.Store(recognition)
 	}
 	playbackOpened := false
 	complete := func(cause error) error {

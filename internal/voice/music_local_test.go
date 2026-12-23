@@ -100,3 +100,20 @@ func TestMusic18BatchFinalText(t *testing.T){
  }
  if r.result().Query!="мои лайки"{t.Fatal("wrong query")}
 }
+
+func TestMusic19ActionsAndAliases(t *testing.T){
+ for phrase, want:= range map[string]string{
+  "поставь лайк":"like","добавь в мои лайки":"like","поставь на повтор":"repeat-on","выключи повтор":"repeat-off",
+ }{
+  got,ok:=matchMusicIntent(phrase,false)
+  if !ok||got.Action!=want{t.Fatal(phrase,got)}
+ }
+ for phrase, want:=range map[string]string{"плюсик":"like","зацикли":"repeat-on","обычный режим":"repeat-off","покажи трек":"status"}{
+  a:=want;if a=="status"{a="what"}
+  got,ok:=matchMusicAlias("Алиса, "+phrase+"!",map[string]string{phrase:a})
+  if !ok||got.Action!=want{t.Fatal(phrase,got)}
+ }
+ m,ok:=matchMusicAlias("сыграй песню Adele",map[string]string{"сыграй {query}":"play","сыграй песню {query}":"play"})
+ if !ok||m.Query!="adele"{t.Fatal(m)}
+ if _,ok=matchMusicAlias("опасная команда",map[string]string{"опасная команда":"shell"});ok{t.Fatal("unexpected action permitted")}
+}
