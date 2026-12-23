@@ -73,6 +73,7 @@ type peer struct {
 	activity        conversationActivity
 	controlMessages atomic.Uint64
 	micRTCPReads    atomic.Uint64
+	music atomic.Pointer[musicRecognition]
 }
 
 //nolint:funlen,gocognit // Callback closures share peer teardown and cancellation state; keep their registration together.
@@ -287,6 +288,10 @@ func (p *peer) handleNumberedMessage(data []byte, seq uint64) {
 		p.fail(ev.err)
 	case ev.ended:
 		p.cancel(errProtocolHangup)
+	default:
+		if music := p.music.Load(); music != nil && p.ctx.Err() == nil && music.observe(data, p.report) {
+			p.cancel(errMusicCommand)
+		}
 	}
 }
 
@@ -496,6 +501,9 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 		return err
 	}
 	ctx = p.ctx
+	if e.music != nil {
+		p.music.Store(newMusicRecognition(e.music.initial.context()))
+	}
 	playbackOpened := false
 	complete := func(cause error) error {
 		if cause != errProtocolHangup {
@@ -524,6 +532,12 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 		cleanupErr := shutdown()
 		workers.Wait()
 		result = p.outcome(result)
+		if result == errMusicCommand && cleanupErr == nil && e.music != nil {
+			if music := p.music.Load(); music != nil {
+				e.music.command = music.result()
+				if e.music.command != nil { result = nil }
+			}
+		}
 		if cleanupErr != nil {
 			result = errors.Join(result, cleanupErr)
 		}
@@ -535,7 +549,7 @@ func runCall(e *stationEpoch, sessionFile string, capture *stationCapture, setti
 		}
 	}()
 	stopPeerCancel := context.AfterFunc(p.ctx, func() {
-		if cause := context.Cause(p.ctx); cause != errProtocolHangup {
+		if cause := context.Cause(p.ctx); cause != errProtocolHangup && cause != errMusicCommand {
 			e.revoke(cause)
 		}
 	})

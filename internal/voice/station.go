@@ -34,6 +34,7 @@ type stationEpoch struct {
 	output             *audio
 	report             *log.Logger
 	readyPlayerStarted bool
+	music *musicWake
 	faultMu            sync.Mutex
 	audioFaults        []error
 }
@@ -365,7 +366,8 @@ func finishStationAttempt(
 		frequency = failureCueFrequency
 	}
 	var cue *stationEpoch
-	if frequency != 0 {
+	musicPending := epoch.music != nil && (epoch.music.paused || epoch.music.command != nil)
+	if frequency != 0 || musicPending {
 		cue = gate.beginCue(ctx, epoch)
 	}
 	err = gate.finish(epoch, err)
@@ -373,7 +375,9 @@ func finishStationAttempt(
 		report.Print("Voice attempt failed: ", err)
 	}
 	if cue != nil {
-		cueErr := play(cue.ctx, frequency)
+		var cueErr error
+		if frequency != 0 { cueErr = play(cue.ctx, frequency) }
+		if cueErr == nil && musicPending { finishMusic(cue.ctx, epoch.music, report) }
 		_ = gate.finish(cue, nil)
 		if cueErr != nil && !errors.Is(cueErr, errAlicePriority) && !errors.Is(cueErr, context.Cause(ctx)) {
 			report.Print("Voice cue failed: ", cueErr)
@@ -448,6 +452,7 @@ func runStationEpoch(e *stationEpoch, gate *stationGate, sessionFile string, set
 				return attemptErr
 			}
 			e.report.Printf("%s wake confirmed; connecting voice.", wakeName)
+			e.music = beginMusic(e.ctx, e.report)
 			finishLights := startMiniLights(e, gate)
 			defer func() { finishLights(result) }()
 			return runCall(e, sessionFile, capture, settings)
