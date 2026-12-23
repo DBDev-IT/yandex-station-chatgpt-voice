@@ -1,0 +1,33 @@
+name: Mini 2 Route 15
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Test and build for Mini 2
+        working-directory: tools/route15
+        env:
+          GO111MODULE: 'off'
+          CGO_ENABLED: '0'
+        run: |
+          set -eu
+          gofmt -w main*.go
+          go test -timeout 45s main.go main_test.go
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o route15 main.go
+          sha256sum route15 > route15.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini2-route15-arm64
+          path: |
+            tools/route15/route15
+            tools/route15/route15.sha256
+          if-no-files-found: error
