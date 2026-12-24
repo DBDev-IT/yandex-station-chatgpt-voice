@@ -286,6 +286,17 @@ print("Patched decipher.go and player_program.go cleanly.")
 text_dec2 = Path("decipher.go").read_text(encoding="utf-8")
 if '"fmt"' not in text_dec2:
     text_dec2, _ = re.subn(r'import\s*\(\r?\n', 'import (\n\t"fmt"\n', text_dec2, count=1)
+
+text_dec2 = text_dec2.replace(
+    'ctx, cancel := context.WithTimeout(ctx, 28*time.Second)',
+    'ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)',
+    1,
+)
+text_dec2 = text_dec2.replace(
+    'player, err := c.playerProgram(ctx, id)',
+    'prepCtx, prepCancel := context.WithTimeout(context.Background(), 90*time.Second)\n\t\tdefer prepCancel()\n\t\tplayer, err := c.playerProgram(prepCtx, id)',
+    1,
+)
 text_dec2, start_cnt = re.subn(
     r'if err = cmd\.Start\(\); err != nil \{\r?\n\s*return nil, errors\.New\([^\)]+\)\r?\n\s*\}',
     'if err = cmd.Start(); err != nil {\n\t\treturn nil, fmt.Errorf("resolver start failed (%s): %v", path, err)\n\t}',
