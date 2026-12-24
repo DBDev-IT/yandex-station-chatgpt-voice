@@ -71,7 +71,7 @@ func extractPlayerStringTables(body *js.BlockStmt) map[string][]string {
 \t\t\t\tcontinue
 \t\t\t}
 \t\t\tdot, ok := ungroupPlayer(call.X).(*js.DotExpr)
-\t\t\tif !ok || string(ungroupPlayer(dot.Y).(*js.Var).Data) != "split" {
+\t\t\tif !ok || func() string { if v, ok := ungroupPlayer(dot.Y).(*js.Var); ok { return string(v.Data) }; return "" }() != "split" {
 \t\t\t\tcontinue
 \t\t\t}
 \t\t\tblobLit, ok := ungroupPlayer(dot.X).(*js.LiteralExpr)
