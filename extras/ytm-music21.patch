@@ -1,0 +1,235 @@
+diff --git a/source/main.go b/source/main.go
+index 04da81a..6584680 100644
+--- a/source/main.go
++++ b/source/main.go
+@@ -30,7 +30,7 @@ import (
+ )
+ 
+ const version = "0.7.8"
+-const musicFeatures = "Music19 like repeat; Music20 catalog-only"
++const musicFeatures = "Music19 like repeat; Music20 catalog-only; Music21 TV like"
+ const relayAddr = "127.0.0.1:18883"
+ 
+ func dataDir() string {
+diff --git a/source/music19.go b/source/music19.go
+index f759c37..2a3a2e1 100644
+--- a/source/music19.go
++++ b/source/music19.go
+@@ -4,6 +4,7 @@ import (
+  "context"
+  "errors"
+  "fmt"
++ "log"
+  "time"
+ )
+ 
+@@ -19,6 +20,46 @@ func (s *Server) likeCurrent(ctx context.Context, expected string) response {
+  if err:=s.catalog.likeVideo(ctx,id);err!=nil{return s.catalogError(err)}
+  return response{State:ptrState(s.snapshot())}
+ }
++// The watch-page command may supply an opaque, track-specific rating
++// parameter. Use only a positive rating for exactly the requested video.
++type tvLikeCommand struct {
++ found bool
++ params string
++ click string
++}
++
++func tvLikeAction(root any, id string) tvLikeCommand {
++ var best tvLikeCommand
++ var walk func(any)
++ walk=func(x any){
++  switch v:=x.(type){
++  case map[string]any:
++   if disabled,_:=v["isDisabled"].(bool);disabled{return}
++   if ep,ok:=v["likeEndpoint"].(map[string]any); ok {
++    status:=str(ep["status"])
++    path:=str(get(v,"commandMetadata","webCommandMetadata","apiUrl"))
++    if str(get(ep,"target","videoId"))==id &&
++       (status=="LIKE" || (status==""&&path=="/youtubei/v1/like/like")) &&
++       (path==""||path=="/youtubei/v1/like/like") {
++     params:=str(ep["likeParams"])
++     if params=="" {params=str(ep["params"])}
++     click:=str(v["clickTrackingParams"])
++     if len(params)>8192 {params=""}
++     if len(click)>8192 {click=""}
++     if !best.found || (best.params==""&&params!=""){
++      best=tvLikeCommand{found:true,params:params,click:click}
++     }
++    }
++   }
++   for _,k:=range sortedKeys(v){walk(v[k])}
++  case []any:
++   for _,item:=range v{walk(item)}
++  }
++ }
++ walk(root)
++ return best
++}
++
+ func (c *Catalog) likeVideo(ctx context.Context,id string) error{
+  if !videoID.MatchString(id){return errors.New("Неверный ID трека")}
+  c.authChange.Lock()
+@@ -27,29 +68,59 @@ func (c *Catalog) likeVideo(ctx context.Context,id string) error{
+  if auth==nil{return errNoAccount}
+  if e:=c.requireAuth(ctx);e!=nil{return e}
+  payload:=map[string]any{"target":map[string]any{"videoId":id}}
++ var result map[string]any
+  var e error
+  if auth.isTV(){
+-  _,e=c.tvRequest(ctx,"like/like",payload,auth)
++  // TV controls are fetched in the same authenticated session as the
++  // actual mutation; no anonymous request or different account.
++  page,err:=c.tvRequest(ctx,"next",map[string]any{"videoId":id},auth)
++  if err!=nil{return fmt.Errorf("Не удалось получить кнопку лайка YouTube TV: %w",err)}
++  action:=tvLikeAction(page,id)
++  if !action.found {
++   // A selected rating may already be active. Confirm against account
++   // metadata; never guess a mutation when the exact button is absent.
++   out,err:=c.requestWithAuth(ctx,"browse",map[string]any{"browseId":"VLLM"},auth)
++   if err!=nil{return fmt.Errorf("Не удалось проверить избранное: %w",err)}
++   for _,track:=range parseTracks(browseContents(out)){if track.ID==id{
++    c.mu.Lock()
++    c.cache=map[string]catalogEntry{}
++    c.mu.Unlock()
++    return nil
++   }}
++   return errors.New("YouTube TV не предоставил кнопку лайка для текущего трека")
++  }
++  payload["status"]="LIKE"
++  if action.params!="" {payload["params"]=action.params}
++  if action.click!="" {payload["__likeClickTracking"]=action.click}
++  log.Printf("Music21 like: TV action=%t params=%t click=%t",action.found,action.params!="",action.click!="")
++  result,e=c.tvRequest(ctx,"like/like",payload,auth)
+  }else{
+-  _,e=c.requestWithAuth(ctx,"like/like",payload,auth)
++  result,e=c.requestWithAuth(ctx,"like/like",payload,auth)
+  }
+  if e!=nil{return e}
+- // Discard cached likes, not stream URLs. A subsequent liked command
+- // must fetch the account library again.
++ if result["error"]!=nil{return errors.New("YouTube вернул ошибку при отправке лайка")}
++ // Forget cached likes, not stream URLs.
+  c.mu.Lock()
+  c.cache=map[string]catalogEntry{}
+  c.mu.Unlock()
+- // Check the first page (new likes normally appear first). Do not report
+- // success solely from HTTP 200. No unbounded retries or account mutation.
+- for i:=0;i<2;i++{
+-  if i>0{
+-   select{case <-ctx.Done():return ctx.Err();case <-time.After(800*time.Millisecond):}
++ // Verify the real account library. A 200 response is not a confirmation.
++ // New additions normally appear at the beginning of the playlist.
++ var lastErr error
++ for _,delay:=range []time.Duration{0,800*time.Millisecond,2*time.Second}{
++  if delay>0{
++   select{case <-ctx.Done():return ctx.Err();case <-time.After(delay):}
+   }
+-  out,e:=c.requestWithAuth(ctx,"browse",map[string]any{"browseId":"VLLM"},auth)
+-  if e!=nil{break}
+-  for _,t:=range parseTracks(browseContents(out)){if t.ID==id{return nil}}
++  out,err:=c.requestWithAuth(ctx,"browse",map[string]any{"browseId":"VLLM"},auth)
++  if err!=nil{lastErr=err;break}
++  tracks:=parseTracks(browseContents(out))
++  for _,t:=range tracks{if t.ID==id{
++   log.Print("Music21 like: confirmed in account library")
++   return nil
++  }}
++  log.Printf("Music21 like: not found in first page (%d tracks)",len(tracks))
+  }
+- return fmt.Errorf("Запрос лайка отправлен, но в списке любимых подтвердить его не удалось")
++ if lastErr!=nil{return fmt.Errorf("Лайк отправлен, проверка избранного не удалась: %w",lastErr)}
++ return errors.New("YouTube не подтвердил добавление в избранное")
+ }
+ 
+ func (s *Server) setRepeat(enabled bool) response{
+diff --git a/source/music19_test.go b/source/music19_test.go
+index 2f255bf..abf2a00 100644
+--- a/source/music19_test.go
++++ b/source/music19_test.go
+@@ -10,8 +10,11 @@ func TestMusic19TVLikeAndVerify(t *testing.T) {
+  rated:=false
+  c, fake:=tvCatalog(t,func(endpoint string,body map[string]any)any{
+   switch endpoint {
++  case "next":
++   if body["videoId"]!=id{t.Fatal("wrong watch video")}
++   return map[string]any{"serviceEndpoint":map[string]any{"clickTrackingParams":"click-fixture","commandMetadata":map[string]any{"webCommandMetadata":map[string]any{"apiUrl":"/youtubei/v1/like/like"}},"likeEndpoint":map[string]any{"status":"LIKE","target":map[string]any{"videoId":id},"likeParams":"rating-fixture"}}}
+   case "like/like":
+-   if get(body,"target","videoId")!=id{t.Fatal("wrong video")}
++   if get(body,"target","videoId")!=id||body["params"]!="rating-fixture"||body["status"]!="LIKE"||get(body,"context","clickTracking","clickTrackingParams")!="click-fixture"{t.Fatal("wrong rating request")}
+    rated=true
+    return map[string]any{}
+   case "browse":
+@@ -21,7 +24,7 @@ func TestMusic19TVLikeAndVerify(t *testing.T) {
+   }
+  })
+  if err:=c.likeVideo(context.Background(),id);err!=nil{t.Fatal(err)}
+- if !rated||len(fake.calls)<3{t.Fatal("no rating confirmation")}
++ if !rated||len(fake.calls)<4{t.Fatal("no rating confirmation")}
+ }
+ 
+ func TestMusic19RepeatAndLikeActionSettings(t *testing.T){
+@@ -39,3 +42,41 @@ func TestMusic19RepeatAndLikeActionSettings(t *testing.T){
+  // A stale generation must not restart any music.
+  if !s.repeatFinished(99,"aaaaaaaaaaa"){t.Fatal("stale EOS not discarded")}
+ }
++
++
++func TestMusic19aMatchOnlyExactLike(t *testing.T){
++ id:="aaaaaaaaaaa"
++ ep:=func(video,status,params,path string)map[string]any{
++  return map[string]any{"commandMetadata":map[string]any{"webCommandMetadata":map[string]any{"apiUrl":path}},"likeEndpoint":map[string]any{"status":status,"target":map[string]any{"videoId":video},"likeParams":params}}
++ }
++ wrong:=[]any{ep("bbbbbbbbbbb","LIKE","wrong","/youtubei/v1/like/like"),ep(id,"DISLIKE","wrong","/youtubei/v1/like/dislike"),ep(id,"LIKE","wrong","/youtubei/v1/like/dislike")}
++ if tvLikeAction(wrong,id).found{t.Fatal("accepted wrong action")}
++ good:=ep(id,"LIKE","valid","/youtubei/v1/like/like")
++ if got:=tvLikeAction(append(wrong,good),id);!got.found||got.params!="valid"{t.Fatal("did not find exact action")}
++ disabled:=map[string]any{"isDisabled":true,"command":good}
++ if tvLikeAction(disabled,id).found{t.Fatal("accepted disabled action")}
++}
++
++func TestMusic21NoMatchingLikeDoesNotMutate(t *testing.T) {
++ const id="aaaaaaaaaaa"
++ for _,alreadyLiked:=range []bool{false,true} {
++  t.Run(map[bool]string{false:"missing",true:"already-liked"}[alreadyLiked],func(t *testing.T){
++   c,_:=tvCatalog(t,func(endpoint string,body map[string]any)any{
++    switch endpoint {
++    case "next":
++     return map[string]any{"likeEndpoint":map[string]any{"status":"LIKE","target":map[string]any{"videoId":"bbbbbbbbbbb"}}}
++    case "browse":
++     if body["browseId"]!="VLLM"{t.Fatal("wrong library")}
++     tiles:=[]any{}
++     if alreadyLiked{tiles=append(tiles,tvTile(id,"LM","Track","Artist","3:00"))}
++     return tvPlaylistPage(tiles,"")
++    default:
++     t.Fatalf("unexpected mutation or endpoint %s",endpoint)
++     return nil
++    }
++   })
++   err:=c.likeVideo(context.Background(),id)
++   if (err==nil)!=alreadyLiked{t.Fatalf("alreadyLiked=%t err=%v",alreadyLiked,err)}
++  })
++ }
++}
+diff --git a/source/tv_catalog.go b/source/tv_catalog.go
+index 78399e4..ee9c0ea 100644
+--- a/source/tv_catalog.go
++++ b/source/tv_catalog.go
+@@ -27,11 +27,16 @@ func tvServes(endpoint string, body map[string]any) bool {
+ func (c *Catalog) tvRequest(ctx context.Context, endpoint string, body map[string]any, auth *Credentials) (map[string]any, error) {
+ 	payload := map[string]any{}
+ 	for key, value := range body {
+-		if key != "context" && key != "isAudioOnly" {
++		if key != "context" && key != "isAudioOnly" && key != "__likeClickTracking" {
+ 			payload[key] = value
+ 		}
+ 	}
+ 	payload["context"] = map[string]any{"client": map[string]any{"clientName": "TVHTML5", "clientVersion": "7." + time.Now().UTC().Format("20060102") + ".00.00", "hl": "ru", "gl": "US"}}
++ if endpoint=="like/like" {
++  if click:=str(body["__likeClickTracking"]);click!="" && len(click)<=8192 {
++   payload["context"].(map[string]any)["clickTracking"]=map[string]any{"clickTrackingParams":click}
++  }
++ }
+ 	raw, _ := json.Marshal(payload)
+ 	client := *c.http
+ 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

@@ -1,0 +1,47 @@
+name: Build Station Mini 2 YTM Music21
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ytm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: SPAWNRYS-ban/ytm-alice
+          ref: 94f0b00c6f41502707c4013bb3e3b2d5ede089fa
+          path: ytm-build
+      - name: Apply Music19, Catalog20 and Music21
+        working-directory: ytm-build
+        run: |
+          git apply --check ../extras/ytm-music19.patch
+          git apply ../extras/ytm-music19.patch
+          git apply --check ../extras/ytm-catalog20.patch
+          git apply ../extras/ytm-catalog20.patch
+          git apply --check ../extras/ytm-music21.patch
+          git apply ../extras/ytm-music21.patch
+          git diff --check
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ytm-build/source/go.mod
+          cache-dependency-path: ytm-build/source/go.sum
+      - name: Test catalog and likes with mocked HTTP
+        working-directory: ytm-build/source
+        run: |
+          go test -timeout 60s -run '^Test(CatalogOnly|UnmatchedVoiceSearch|VoiceSearchDoesNotConfuse|VoiceArtistSearchRejects|TitleLookup|PlayLookupSearches|Music19|Music21|TVLikedTracks)' .
+      - name: Build ARM64 service
+        working-directory: ytm-build/source
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/ytm-alice .
+          cd dist
+          file ytm-alice
+          sha256sum ytm-alice > ytm-alice.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: station-mini2-ytm-music21
+          path: |
+            ytm-build/source/dist/ytm-alice
+            ytm-build/source/dist/ytm-alice.sha256
