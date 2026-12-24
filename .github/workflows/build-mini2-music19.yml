@@ -59,6 +59,16 @@ jobs:
       - name: Test account rating and repeat
         working-directory: ytm-build/source
         run: go test -timeout 60s -run '^TestMusic19' .
+      - name: Apply Music21 account rating only
+        working-directory: ytm-build
+        run: |
+          git apply --check --exclude=source/main.go ../extras/ytm-music21.patch
+          git apply --exclude=source/main.go ../extras/ytm-music21.patch
+
+      - name: Test Music21 account rating
+        working-directory: ytm-build/source
+        run: go test -timeout 60s -run '^Test(Music19|Music21|TVLikedTracks)' .
+
       - name: Build YTM service only
         working-directory: ytm-build/source
         run: |
