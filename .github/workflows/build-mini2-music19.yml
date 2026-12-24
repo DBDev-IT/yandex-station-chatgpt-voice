@@ -49,38 +49,9 @@ jobs:
         run: |
           git apply --check ../extras/ytm-music19.patch
           git apply ../extras/ytm-music19.patch
-      - name: Fix YouTube player decoder (tv-player-ias)
+      - name: Fix YouTube player decoder
         working-directory: ytm-build/source
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p_dec = Path("decipher.go")
-          raw_dec = p_dec.read_bytes()
-          old_dec = b'	path := string(playerScriptPath.Find(html))
-	if path == "" {
-		return "", errors.New("player script missing")
-	}
-	data, err := read("https://youtube.com"+path, 8<<20)
-	return string(data), err'
-          new_dec = b'	path := string(playerScriptPath.Find(html))
-	if path == "" {
-		return "", errors.New("player script missing")
-	}
-	if parts := strings.Split(path, "/"); len(parts) > 3 && parts[1] == "s" && parts[2] == "player" && parts[3] != "" {
-		if tvData, tvErr := read("https://youtube.com"+parts[3]+"/tv-player-ias.vflset/tv-player-ias.js", 8<<20); tvErr == nil {
-			return string(tvData), nil
-		}
-	}
-	data, err := read("https://youtube.com"+path, 8<<20)
-	return string(data), err'
-          assert old_dec in raw_dec
-          p_dec.write_bytes(raw_dec.replace(old_dec, new_dec, 1))
-
-          p_prog = Path("player_program.go")
-          raw_prog = p_prog.read_bytes()
-          assert b"if len(source) > 4<<20 {" in raw_prog
-          p_prog.write_bytes(raw_prog.replace(b"if len(source) > 4<<20 {", b"if len(source) > 8<<20 {", 1))
-          PY
+        run: python3 ../../extras/fix-ytm-decoder.py
       - uses: actions/setup-go@v5
         with:
           go-version-file: ytm-build/source/go.mod
