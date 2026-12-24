@@ -4,6 +4,10 @@ from pathlib import Path
 p_dec = Path("decipher.go")
 text_dec = p_dec.read_text(encoding="utf-8")
 
+if '"strings"' not in text_dec:
+    text_dec, imp_count = re.subn(r'import\s*\(\r?\n', 'import (\n\t"strings"\n', text_dec, count=1)
+    assert imp_count == 1, "Could not inject strings import in decipher.go"
+
 pattern = re.compile(
     r'(?P<indent>[ \t]*)path := string\(playerScriptPath\.Find\(html\)\)\r?\n'
     r'(?P=indent)if path == "" \{\r?\n'
@@ -31,15 +35,11 @@ def repl(m):
     )
 
 new_dec, count = pattern.subn(repl, text_dec, count=1)
-if count != 1:
-    idx = text_dec.find("playerScriptPath")
-    print("DEBUG context around playerScriptPath:\n", text_dec[max(0, idx-100):idx+500])
-    raise SystemExit("Pattern not found in decipher.go")
-
+assert count == 1, "Pattern not found in decipher.go"
 p_dec.write_text(new_dec, encoding="utf-8")
 
 p_prog = Path("player_program.go")
 text_prog = p_prog.read_text(encoding="utf-8")
 assert "if len(source) > 4<<20 {" in text_prog, "Pattern not found in player_program.go"
 p_prog.write_text(text_prog.replace("if len(source) > 4<<20 {", "if len(source) > 8<<20 {", 1), encoding="utf-8")
-print("Applied YouTube tv-player-ias decoder fix.")
+print("Applied YouTube tv-player-ias decoder fix with strings import.")
