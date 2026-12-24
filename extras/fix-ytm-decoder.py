@@ -283,9 +283,14 @@ text_prog = text_prog.replace(
 
 p_prog.write_text(text_prog, encoding="utf-8")
 print("Patched decipher.go and player_program.go cleanly.")
-
 text_dec2 = Path("decipher.go").read_text(encoding="utf-8")
-old_start = 'return nil, errors.New("???????? ????????????? ?? ??????????; ???????? ????? ytm-alice")'
-new_start = 'return nil, fmt.Errorf("???????? ????????????? (%s): %v", path, err)'
-assert old_start in text_dec2, "old_start not found in decipher.go"
-Path("decipher.go").write_text(text_dec2.replace(old_start, new_start, 1), encoding="utf-8")
+if '"fmt"' not in text_dec2:
+    text_dec2, _ = re.subn(r'import\s*\(\r?\n', 'import (\n\t"fmt"\n', text_dec2, count=1)
+text_dec2, start_cnt = re.subn(
+    r'if err = cmd\.Start\(\); err != nil \{\r?\n\s*return nil, errors\.New\([^\)]+\)\r?\n\s*\}',
+    'if err = cmd.Start(); err != nil {\n\t\treturn nil, fmt.Errorf("resolver start failed (%s): %v", path, err)\n\t}',
+    text_dec2,
+    count=1,
+)
+assert start_cnt == 1, "cmd.Start block not found in decipher.go"
+Path("decipher.go").write_text(text_dec2, encoding="utf-8")
