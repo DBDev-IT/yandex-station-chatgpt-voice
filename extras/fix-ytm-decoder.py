@@ -5,16 +5,11 @@ p_dec = Path("decipher.go")
 text_dec = p_dec.read_text(encoding="utf-8")
 
 pattern = re.compile(
-    r'(?P<indent>[ 	]*)path := string\(playerScriptPath\.Find\(html\)\)?
-'
-    r'(?P=indent)if path == "" \{?
-'
-    r'(?P=indent)[ 	]*return "", errors\.New\("player script missing"\)?
-'
-    r'(?P=indent)\}?
-'
-    r'(?P=indent)data, err := read\("https://(?:www\.)?youtube\.com"\s*\+\s*path,\s*[^\)]+\)?
-'
+    r'(?P<indent>[ \t]*)path := string\(playerScriptPath\.Find\(html\)\)\r?\n'
+    r'(?P=indent)if path == "" \{\r?\n'
+    r'(?P=indent)[ \t]*return "", errors\.New\("player script missing"\)\r?\n'
+    r'(?P=indent)\}\r?\n'
+    r'(?P=indent)data, err := read\("https://(?:www\.)?youtube\.com"\s*\+\s*path,\s*[^\)]+\)\r?\n'
     r'(?P=indent)return string\(data\), err'
 )
 
