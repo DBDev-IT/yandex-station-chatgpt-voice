@@ -1,0 +1,239 @@
+diff --git a/source/main.go b/source/main.go
+index 40c987c..04da81a 100644
+--- a/source/main.go
++++ b/source/main.go
+@@ -30,7 +30,7 @@ import (
+ )
+ 
+ const version = "0.7.8"
+-const musicFeatures = "Music19 like repeat"
++const musicFeatures = "Music19 like repeat; Music20 catalog-only"
+ const relayAddr = "127.0.0.1:18883"
+ 
+ func dataDir() string {
+diff --git a/source/release_smoke_test.go b/source/release_smoke_test.go
+index d3d910a..7177577 100644
+--- a/source/release_smoke_test.go
++++ b/source/release_smoke_test.go
+@@ -3,7 +3,6 @@ package main
+ import (
+ 	"context"
+ 	"os"
+-	"strings"
+ 	"testing"
+ 	"time"
+ )
+@@ -19,18 +18,7 @@ func TestPublicReleaseSmoke(t *testing.T) {
+ 	if _, err := c.tvClientCredentials(ctx); err != nil {
+ 		t.Fatal("TV sign-in client discovery:", err)
+ 	}
+-	for _, query := range []string{"Yowai The Maid", "йовай зе мейд"} {
+-		tracks, err := c.playLookup(ctx, query)
+-		if err != nil || len(tracks) == 0 {
+-			t.Fatalf("public video fallback %q: %v", query, err)
+-		}
+-		// The query names an artist, not a song. Provider ranking changes;
+-		// another song by that artist (e.g. Shiro-Kuro) is a valid result.
+-		if !strings.HasPrefix(strings.ToLower(tracks[0].Title), "yowai the maid") && !strings.EqualFold(tracks[0].Artists, "Yowai The Maid") {
+-			t.Fatalf("%q: unrelated first result: %s", query, tracks[0].Title)
+-		}
+-		t.Logf("%q: %d relevant tracks; first: %s — %s", query, len(tracks), tracks[0].Artists, tracks[0].Title)
+-	}
++	// Catalog-only builds deliberately do not require a public video fallback.
+ }
+ 
+ func TestPublicDeviceCodeStartAndCancel(t *testing.T) {
+diff --git a/source/search.go b/source/search.go
+index 2c18067..9f5e6d0 100644
+--- a/source/search.go
++++ b/source/search.go
+@@ -1,17 +1,11 @@
+ package main
+ 
+ import (
+-	"bytes"
+ 	"context"
+-	"encoding/json"
+ 	"errors"
+-	"fmt"
+-	"io"
+-	"net/http"
+ 	"net/url"
+ 	"sort"
+ 	"strings"
+-	"time"
+ 	"unicode"
+ )
+ 
+@@ -95,8 +89,8 @@ func relevantSongs(query string, tracks []Track) []Track {
+ 	return result
+ }
+ 
+-// Voice playback prefers matching Music songs, then matching public YouTube
+-// videos. Browsing/search UI keeps its complete Music results.
++// Music20: automatic voice searches stay in the Music catalog. Explicit
++// album, playlist, liked and URL requests retain their existing behavior.
+ func (c *Catalog) playLookup(ctx context.Context, query string) ([]Track, error) {
+ 	tracks, err := c.lookup(ctx, query)
+ 	q := strings.TrimSpace(query)
+@@ -111,25 +105,6 @@ func (c *Catalog) playLookup(ctx context.Context, query string) ([]Track, error)
+ 	if matching := relevantSongs(q, tracks); len(matching) > 0 {
+ 		return matching, nil
+ 	}
+-	videos, err := c.searchVideos(ctx, q)
+-	if err != nil {
+-		return nil, err
+-	}
+-	// The video provider need not translate an artist's Cyrillic phonetic
+-	// spelling. Search that spelling in Latin too, then prefer artist/title
+-	// prefixes over a song merely mentioning the requested artist.
+-	if strings.IndexFunc(q, func(ch rune) bool { return unicode.In(ch, unicode.Cyrillic) }) >= 0 {
+-		alternative, alternativeErr := c.searchVideos(ctx, strings.Join(searchWords(q), " "))
+-		if alternativeErr == nil {
+-			videos = append(videos, alternative...)
+-		}
+-	}
+-	if matching := relevantSongs(q, videos); len(matching) > 0 {
+-		return matching, nil
+-	}
+-	if matching := relevantTracks(q, videos); len(matching) > 0 {
+-		return matching, nil
+-	}
+ 	return nil, errNoTracks
+ }
+ 
+@@ -185,56 +160,3 @@ func sameTitle(artist, title string, tracks []Track) []Track {
+ 	}
+ 	return nil
+ }
+-
+-func (c *Catalog) searchVideos(ctx context.Context, query string) ([]Track, error) {
+-	payload := map[string]any{"query": query, "params": "EgIQAQ%3D%3D", "context": map[string]any{"client": map[string]any{"clientName": "WEB", "clientVersion": "2." + time.Now().UTC().Format("20060102") + ".01.00", "hl": "ru", "gl": "US"}}}
+-	raw, _ := json.Marshal(payload)
+-	req, _ := http.NewRequestWithContext(ctx, "POST", "https://www.youtube.com/youtubei/v1/search", bytes.NewReader(raw))
+-	req.Header.Set("Content-Type", "application/json")
+-	req.Header.Set("User-Agent", "Mozilla/5.0")
+-	client := *c.http
+-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+-	response, err := client.Do(req)
+-	if err != nil {
+-		return nil, errors.New("YouTube: поиск видео временно недоступен")
+-	}
+-	defer response.Body.Close()
+-	if response.StatusCode != 200 {
+-		return nil, fmt.Errorf("YouTube: поиск видео HTTP %d", response.StatusCode)
+-	}
+-	var root map[string]any
+-	if json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&root) != nil {
+-		return nil, errors.New("YouTube: некорректный ответ поиска видео")
+-	}
+-	result := []Track{}
+-	seen := map[string]bool{}
+-	var walk func(any)
+-	walk = func(value any) {
+-		switch v := value.(type) {
+-		case map[string]any:
+-			if renderer, ok := v["videoRenderer"]; ok {
+-				id := str(get(renderer, "videoId"))
+-				title := text(get(renderer, "title"))
+-				duration := clockMS(text(get(renderer, "lengthText")))
+-				if videoID.MatchString(id) && !seen[id] && title != "" && duration > 0 && duration <= 7200000 {
+-					artist := text(get(renderer, "ownerText"))
+-					if artist == "" {
+-						artist = text(get(renderer, "shortBylineText"))
+-					}
+-					result = append(result, Track{ID: id, Title: title, Artists: artist, DurationMS: duration, ThumbnailURL: thumbnailURL(renderer)})
+-					seen[id] = true
+-				}
+-				return
+-			}
+-			for _, key := range sortedKeys(v) {
+-				walk(v[key])
+-			}
+-		case []any:
+-			for _, item := range v {
+-				walk(item)
+-			}
+-		}
+-	}
+-	walk(root)
+-	return result, nil
+-}
+diff --git a/source/search_test.go b/source/search_test.go
+index d0dab9c..f0d8daa 100644
+--- a/source/search_test.go
++++ b/source/search_test.go
+@@ -17,30 +17,27 @@ func TestVoiceSearchDoesNotConfuseNearArtistNames(t *testing.T) {
+ 		}
+ 	}
+ }
+-func TestVoiceSearchFallsBackToPublicVideoOnlyWhenNeeded(t *testing.T) {
++func TestCatalogOnlySearchDoesNotFallBackToVideos(t *testing.T) {
+ 	c := newCatalog()
+ 	calls := 0
+ 	c.http = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+ 		calls++
++		if r.URL.Host != "music.youtube.com" {
++			t.Fatalf("unexpected fallback host %s", r.URL.Host)
++		}
+ 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+ 			t.Fatal("search exposed credentials")
+ 		}
+-		if r.URL.Host == "music.youtube.com" {
+-			return jsonReply(map[string]any{"musicResponsiveListItemRenderer": map[string]any{"playlistItemData": map[string]any{"videoId": "abcdefghijk"}, "flexColumns": []any{map[string]any{"musicResponsiveListItemFlexColumnRenderer": map[string]any{"text": map[string]any{"runs": []any{map[string]any{"text": "Yabai The Maid - hiraeth"}}}}}}}}), nil
+-		}
+-		if r.URL.Host != "www.youtube.com" {
+-			t.Fatal(r.URL.Host)
+-		}
+-		return jsonReply(map[string]any{"videoRenderer": map[string]any{"videoId": "bcdefghijkl", "title": map[string]any{"simpleText": "Yowai The Maid - Chasm"}, "lengthText": map[string]any{"simpleText": "3:24"}, "ownerText": map[string]any{"simpleText": "Music uploads"}}}), nil
++		return jsonReply(map[string]any{"musicResponsiveListItemRenderer": map[string]any{"playlistItemData": map[string]any{"videoId": "abcdefghijk"}, "flexColumns": []any{map[string]any{"musicResponsiveListItemFlexColumnRenderer": map[string]any{"text": map[string]any{"runs": []any{map[string]any{"text": "Example Artist - Sample Title"}}}}}}}}), nil
+ 	})}
+-	got, err := c.playLookup(context.Background(), "Yowai The Maid")
+-	if err != nil || len(got) != 1 || got[0].ID != "bcdefghijkl" || calls != 2 {
++	got, err := c.playLookup(context.Background(), "Missing Artist")
++	if !errors.Is(err, errNoTracks) || len(got) != 0 || calls != 1 {
+ 		t.Fatalf("%+v %v calls=%d", got, err, calls)
+ 	}
+ 	calls = 0
+-	got, err = c.playLookup(context.Background(), "Yabai The Maid")
+-	if err != nil || len(got) != 1 || calls != 1 {
+-		t.Fatalf("matching Music song used fallback: %+v %v calls=%d", got, err, calls)
++	got, err = c.playLookup(context.Background(), "Example Artist")
++	if err != nil || len(got) != 1 || got[0].ID != "abcdefghijk" || calls != 1 {
++		t.Fatalf("matching Music song rejected: %+v %v calls=%d", got, err, calls)
+ 	}
+ }
+ func TestUnmatchedVoiceSearchPreservesCurrentPlayback(t *testing.T) {
+@@ -66,26 +63,18 @@ func TestVoiceArtistSearchRejectsSongsOnlyMentioningTheArtist(t *testing.T) {
+ 	}
+ }
+ 
+-func TestCyrillicArtistSearchUsesLatinVideoQueryAndPrefersArtistPrefix(t *testing.T) {
++func TestCatalogOnlyCyrillicMissDoesNotFallBackToVideos(t *testing.T) {
+ 	c := newCatalog()
+ 	calls := 0
+ 	c.http = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+ 		calls++
+-		if r.URL.Host == "music.youtube.com" {
+-			return jsonReply(map[string]any{}), nil
+-		}
+-		var body map[string]any
+-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+-			t.Fatal(err)
+-		}
+-		title, id := "Мейдоведение - Yowai The Maid", "abcdefghijk"
+-		if body["query"] == "yovai ze maid" {
+-			title, id = "Yowai The Maid - Chasm", "bcdefghijkl"
++		if r.URL.Host != "music.youtube.com" {
++			t.Fatalf("unexpected fallback host %s", r.URL.Host)
+ 		}
+-		return jsonReply(map[string]any{"videoRenderer": map[string]any{"videoId": id, "title": map[string]any{"simpleText": title}, "lengthText": map[string]any{"simpleText": "3:24"}}}), nil
++		return jsonReply(map[string]any{}), nil
+ 	})}
+-	tracks, err := c.playLookup(context.Background(), "йовай зе мейд")
+-	if err != nil || len(tracks) != 1 || tracks[0].ID != "bcdefghijkl" || calls != 3 {
++	tracks, err := c.playLookup(context.Background(), "тестовый исполнитель")
++	if !errors.Is(err, errNoTracks) || len(tracks) != 0 || calls != 1 {
+ 		t.Fatalf("%+v %v calls=%d", tracks, err, calls)
+ 	}
+ }
